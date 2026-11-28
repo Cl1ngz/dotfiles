@@ -33,6 +33,7 @@ local floating_apps = {
 	{ title = "VirtualBox - Preferences" },
 	{ class = "steam" },
 	{ class = "imv" },
+	{ class = "swayimg" },
 }
 
 for _, app in ipairs(floating_apps) do
@@ -48,7 +49,7 @@ end
 local workspaces = {
 	[2] = { "zen" },
 	[3] = { "thunar" },
-	[4] = { "dev.zed.Zed", "jetbrains-idea" },
+	[4] = { "dev.zed.Zed", "jetbrains-idea", "jetbrains-studio" },
 	[5] = { "vesktop", "calibre-gui" },
 	[6] = { "obsidian", "md.Obsidian", "md.obsidian.Obsidian", "localsend" },
 	[7] = { "virt-manager" },
