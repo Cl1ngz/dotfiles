@@ -52,4 +52,6 @@ hyprpicker
 obs-studio
 kdenlive
 tailscale
+xdg-terminal-exec
+
 
