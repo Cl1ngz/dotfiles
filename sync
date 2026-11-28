@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+cd ~/dotfiles || exit 1
+
+skip="system rofi waybar mimeapps"
+
+for dir in */; do
+  pkg=${dir%/}
+  [[ " $skip " == *" $pkg "* ]] && continue
+  stow -R "$pkg"
+done
+
+ln -sf "$HOME/dotfiles/mimeapps/.config/mimeapps.list" "$HOME/.config/mimeapps.list"
