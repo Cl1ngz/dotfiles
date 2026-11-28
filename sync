@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 cd ~/dotfiles || exit 1
 
-skip="system rofi waybar mimeapps"
+skip="system rofi waybar mimeapps bash"
 
 for dir in */; do
   pkg=${dir%/}
