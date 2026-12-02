@@ -120,3 +120,13 @@ hl.bind(mainMod .. " + CTRL + i", hl.dsp.exec_cmd(custom_scripts .. "/zoom in"))
 --
 hl.bind(mainMod .. " + SHIFT + z", hl.dsp.exec_cmd("quickshell -p ~/.config/quickshell/colorpicker.qml"))
 hl.bind(mainMod .. " + SHIFT + c", hl.dsp.exec_cmd("hyprpicker -a -f hex"))
+
+-- Touchpad toggle: Fn+F10 on the Asus (the Omen does it by itself)
+local touchpad = "elan1203:00-04f3:307a-touchpad"
+local touchpad_on = true
+
+hl.bind("XF86TouchpadToggle", function()
+	touchpad_on = not touchpad_on
+	hl.device({ name = touchpad, enabled = touchpad_on })
+	hl.dispatch(hl.dsp.exec_cmd("notify-send -a touchpad -e 'Touchpad " .. (touchpad_on and "on" or "off") .. "'"))
+end)

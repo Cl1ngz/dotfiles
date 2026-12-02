@@ -49,6 +49,7 @@ image/ppm=swayimg.desktop
 image/x-portable-graymap=swayimg.desktop
 image/x-portable-bitmap=swayimg.desktop
 application/vnd.kde.kxmlguirc=nvim.desktop
+application/x-tiled-tsx=nvim.desktop
 
 [Added Associations]
 x-scheme-handler/http=zen.desktop;
@@ -91,3 +92,4 @@ video/matroska=vlc.desktop;mpv.desktop;
 text/vnd.trolltech.linguist=vlc.desktop;
 video/vnd.avi=vlc.desktop;
 application/vnd.kde.kxmlguirc=nvim.desktop;
+application/x-tiled-tsx=nvim.desktop;
