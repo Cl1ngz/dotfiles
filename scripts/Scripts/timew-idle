@@ -1,0 +1,44 @@
+#!/bin/sh
+# timew-idle -- stop timewarrior when you walk away (called by hypridle).
+#
+#   timew-idle            stop now           lock, before sleep
+#   timew-idle SECONDS    stop SECONDS ago   idle timeout: when you left
+#
+# Does nothing if no timer runs. Leaves a notification saying what it
+# stopped and when, so after unlocking you know to start it again:
+# t in the tasker, right click the bar pill, or `timew continue`.
+
+command -v timew >/dev/null 2>&1 || exit 0
+[ "$(timew get dom.active 2>/dev/null)" = 1 ] || exit 0
+
+# The timer's name: its tags minus the @category ones.
+names=""
+n=$(timew get dom.active.tag.count 2>/dev/null || echo 0)
+i=1
+while [ "$i" -le "$n" ]; do
+    t=$(timew get "dom.active.tag.$i" 2>/dev/null)
+    case "$t" in
+        @*|"") ;;
+        *) names="$names${names:+, }$t" ;;
+    esac
+    i=$((i + 1))
+done
+
+# Backdated to the moment you stopped touching the laptop, so the idle
+# minutes before the lock are not counted. If that moment is before the
+# timer started (started and left at once), timew refuses -- stop now.
+when=$(date +%H:%M)
+if [ -n "$1" ] && timew stop "$(date -d "-$1 seconds" +%Y-%m-%dT%H:%M:%S)" :quiet 2>/dev/null; then
+    when=$(date -d "-$1 seconds" +%H:%M)
+else
+    # A timer started this very second cannot end this second either.
+    timew stop :quiet 2>/dev/null || { sleep 1; timew stop :quiet 2>/dev/null; } || exit 0
+fi
+
+if command -v notify-send >/dev/null 2>&1; then
+    notify-send -a timew -i alarm-symbolic "Timer stopped at $when" \
+        "${names:-untagged} — you were away. Resume: t in the tasker, right click the bar timer, or timew continue."
+fi
+# Tell the bar now rather than at its next poll.
+qs -p "$HOME/.config/quickshell/bar.qml" ipc call timew refresh >/dev/null 2>&1
+exit 0

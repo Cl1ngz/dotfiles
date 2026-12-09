@@ -90,6 +90,23 @@ PanelWindow {
     property bool pickerNarrow: false
     property int pickerHi: 0
     property string editDraft: ""
+
+    // ---- time tracking -------------------------------------------------
+    //
+    // t on a task starts timewarrior under the task's ~name (asked for
+    // the first time) and its @category; t again stops it.
+    property double nowMs: Date.now()
+    // The task whose timer name is being asked for.
+    property string timerAskRaw: ""
+    property string timerAskError: ""
+    readonly property var timerAskTask: timerAskRaw === "" ? null : (taskStore.tasks.find((t) => {
+        return t.raw === timerAskRaw;
+    }) ?? null)
+    readonly property string activeClock: taskStore.active === null ? "" : Parse.fmtClock(nowMs - taskStore.active.start)
+    readonly property double todayMinutes: {
+        const e = taskStore.timeStats.byDate[Parse.isoDate(new Date(nowMs))];
+        return e ? e.total : 0;
+    }
     readonly property var focusItem: card.Window.activeFocusItem
     readonly property var catNames: taskStore.config.categories.map((c) => {
         return c.name;
@@ -111,6 +128,9 @@ PanelWindow {
         if (pickerKey !== "")
             return "type to filter · ↑ ↓  ctrl+n ctrl+p  move · enter pick · esc close";
 
+        if (timerAskRaw !== "")
+            return "enter start the timer · esc cancel · saved on the task as ~name, used as the timew tag";
+
         if (confirmRaw !== "")
             return normalMode ? "delete “" + confirmLabel + "”?   y  yes · any other key  no" : "click “sure?” to delete · esc keeps it";
 
@@ -127,12 +147,12 @@ PanelWindow {
             return tab === 2 ? "tab / shift+tab  next field · ctrl+s save · esc normal mode" : "esc normal mode";
 
         if (tab === 1)
-            return "h l  range · j k  scroll · gt gT  tabs · q quit · ?  help";
+            return "h l  range · t  done / time · j k  scroll · gt gT  tabs · q quit · ?  help";
 
         if (tab === 2)
             return "tab or i  into the fields · ctrl+s save · j k  scroll · gt gT  tabs · ?  help";
 
-        return "j k move · space done · e edit · c cancel · dd delete · @ category · 1-9 importance · / search · a add · ? help";
+        return "j k move · space done · t track · e edit · c cancel · dd delete · @ cat · 1-9 imp · / search · a add · ? help";
     }
     readonly property var openTasks: taskStore.tasks.filter((t) => {
         return t.open && matchesFilter(t);
@@ -309,6 +329,9 @@ PanelWindow {
     // dropped: the first is sent straight away and the new one starts.
     // Space, j, space must tick two tasks, not one.
     function act(raw, what) {
+        if (what === "tick" || what === "cancel")
+            stopTimerOf(raw);
+
         if (vanishTimer.running) {
             vanishTimer.stop();
             fireVanish();
@@ -367,6 +390,10 @@ PanelWindow {
         pending = "";
         if (showHelp) {
             showHelp = false;
+            return ;
+        }
+        if (timerAskRaw !== "") {
+            cancelTimerAsk();
             return ;
         }
         if (pickerKey !== "") {
@@ -568,7 +595,7 @@ PanelWindow {
 
     // The line a task becomes after an edit, so the cursor can follow it
     // through the reload. Written by the same function Parse uses.
-    function predictRaw(task, text, cat, imp) {
+    function predictRaw(task, text, cat, imp, timer) {
         return Parse.renderTask({
             "indent": "",
             "bullet": task.raw.charAt(0),
@@ -576,8 +603,79 @@ PanelWindow {
             "text": (text ?? "").trim(),
             "category": cat || null,
             "importance": (imp === null || imp === undefined || imp === "") ? null : parseInt(imp, 10),
+            "timer": timer === undefined ? task.timer : timer,
             "doneDate": task.doneDate
         });
+    }
+
+    // ---- timers -------------------------------------------------------------
+
+    function toggleTimer(task) {
+        if (!taskStore.timewOk) {
+            taskStore.timewError = "timew is not installed (or not on PATH for Hyprland)";
+            return ;
+        }
+        if (task.timer) {
+            if (taskStore.isRunning(task.timer))
+                taskStore.stopTimer();
+            else
+                taskStore.startTimer(task.timer, task.category);
+            return ;
+        }
+        // First time: ask for a name, starting from one made of the text.
+        closePicker();
+        timerAskError = "";
+        timerField.text = Parse.timerSuggest(task.text);
+        timerAskRaw = task.raw;
+        Qt.callLater(() => {
+            timerField.focusInput();
+            timerField.selectAll();
+        });
+    }
+
+    function confirmTimer() {
+        const task = timerAskTask;
+        if (task === null) {
+            cancelTimerAsk();
+            return ;
+        }
+        const name = Parse.cleanTimer(timerField.text);
+        if (name === "") {
+            timerAskError = "it needs a name";
+            return ;
+        }
+        // One name, one task: two tasks under the same tag would share
+        // every minute and neither total would mean anything.
+        const other = taskStore.tasks.find((t) => {
+            return t.timer === name && t.raw !== task.raw;
+        });
+        if (other) {
+            timerAskError = "~" + name + " already belongs to “" + other.text + "”";
+            return ;
+        }
+        taskStore.edit(task.raw, {
+            "timer": name
+        });
+        pendingSelRaw = predictRaw(task, task.text, task.category, task.importance, name);
+        taskStore.startTimer(name, task.category);
+        timerAskRaw = "";
+        toNormal();
+    }
+
+    function cancelTimerAsk() {
+        timerAskRaw = "";
+        timerAskError = "";
+        toNormal();
+    }
+
+    // Ticking, cancelling or deleting the task you are timing stops it.
+    function stopTimerOf(raw) {
+        const t = taskStore.tasks.find((x) => {
+            return x.raw === raw;
+        });
+        if (t && t.timer && taskStore.isRunning(t.timer))
+            taskStore.stopTimer();
+
     }
 
     function addFromField(andQuit) {
@@ -588,7 +686,8 @@ PanelWindow {
                 taskStore.add({
                     "text": p.text,
                     "category": p.category ?? addPick.cat,
-                    "importance": p.importance ?? addPick.imp
+                    "importance": p.importance ?? addPick.imp,
+                    "timer": p.timer
                 });
                 addText.text = "";
             }
@@ -603,12 +702,16 @@ PanelWindow {
         const p = parseInline(text);
         const c = p.category ?? cat;
         const i = p.importance ?? imp;
-        taskStore.edit(task.raw, {
+        const fields = {
             "text": p.text,
             "category": c,
             "importance": i
-        });
-        pendingSelRaw = predictRaw(task, p.text, c, i);
+        };
+        if (p.timer !== null)
+            fields.timer = p.timer;
+
+        taskStore.edit(task.raw, fields);
+        pendingSelRaw = predictRaw(task, p.text, c, i, p.timer ?? undefined);
         editingRaw = "";
         toNormal();
     }
@@ -656,8 +759,10 @@ PanelWindow {
         // The delete prompt eats the next key: y deletes, anything else
         // keeps the task.
         if (confirmRaw !== "") {
-            if (t === "y" || k === Qt.Key_Return || k === Qt.Key_Enter)
+            if (t === "y" || k === Qt.Key_Return || k === Qt.Key_Enter) {
+                stopTimerOf(confirmRaw);
                 taskStore.remove(confirmRaw);
+            }
 
             confirmRaw = "";
             return ;
@@ -782,6 +887,12 @@ PanelWindow {
             clearFilters();
             return true;
         }
+        if (t === "T") {
+            if (taskStore.active !== null)
+                taskStore.stopTimer();
+
+            return true;
+        }
         if (r === null)
             return t !== "";
 
@@ -817,6 +928,10 @@ PanelWindow {
         }
         if (t === "@") {
             pickCategoryFor(task);
+            return true;
+        }
+        if (t === "t") {
+            toggleTimer(task);
             return true;
         }
         if (/^[0-9]$/.test(t)) {
@@ -867,6 +982,10 @@ PanelWindow {
         }
         if (tab === 1 && (t === "h" || k === Qt.Key_Left)) {
             statsView.range = Math.max(0, statsView.range - 1);
+            return true;
+        }
+        if (tab === 1 && t === "t") {
+            statsView.timeMode = !statsView.timeMode;
             return true;
         }
         if (tab === 1 && (t === "l" || k === Qt.Key_Right)) {
@@ -1025,6 +1144,15 @@ PanelWindow {
         target: taskStore
     }
 
+    // Elapsed clocks move by the minute; a 15 s tick is plenty.
+    Timer {
+        interval: 15000
+        repeat: true
+        running: taskStore.active !== null
+        triggeredOnStart: true
+        onTriggered: root.nowMs = Date.now()
+    }
+
     // Handled before key events reach any item, so it fires whatever
     // has focus -- including nothing, which is the case the moment you
     // click a chip or a row.
@@ -1138,7 +1266,7 @@ PanelWindow {
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.openTasks.length + " open" + (root.doneToday.length > 0 ? "  ·  " + root.doneToday.length + " done today" : "")
+                        text: root.openTasks.length + " open" + (root.doneToday.length > 0 ? "  ·  " + root.doneToday.length + " done today" : "") + (root.todayMinutes >= 1 ? "  ·  " + Parse.fmtMinutes(root.todayMinutes) + " tracked" : "")
                         font.family: "JetBrainsMono Nerd Font"
                         font.pixelSize: 11
                         color: Colors.textFaint
@@ -1163,6 +1291,39 @@ PanelWindow {
                             font.letterSpacing: 1
                             font.weight: Font.DemiBold
                             color: root.normalMode ? Colors.accent : Colors.warn
+                        }
+
+                    }
+
+                    // What timewarrior is running right now, whichever task
+                    // (or terminal) started it. Click, or T, stops it.
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: taskStore.active !== null
+                        implicitWidth: runLbl.implicitWidth + 14
+                        implicitHeight: 18
+                        radius: 9
+                        color: runHover.hovered ? Qt.alpha(Colors.danger, 0.2) : Qt.alpha(Colors.accent, 0.16)
+
+                        Text {
+                            id: runLbl
+
+                            anchors.centerIn: parent
+                            text: (runHover.hovered ? "■ stop " : "● ") + (taskStore.active ? (taskStore.active.label || "untagged") : "") + "  " + root.activeClock
+                            font.family: "JetBrainsMono Nerd Font"
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            color: runHover.hovered ? Colors.danger : Colors.accent
+                        }
+
+                        HoverHandler {
+                            id: runHover
+
+                            cursorShape: Qt.PointingHandCursor
+                        }
+
+                        TapHandler {
+                            onTapped: taskStore.stopTimer()
                         }
 
                     }
@@ -1224,6 +1385,49 @@ PanelWindow {
                     anchors.top: parent.top
                     anchors.margins: 7
                     text: "⚠  Syncthing conflict copies in the Tasker folder — " + "tasks may be split across them."
+                    wrapMode: Text.WordWrap
+                    font.family: "JetBrainsMono Nerd Font"
+                    font.pixelSize: 10
+                    lineHeight: 1.3
+                    color: Colors.warn
+                }
+
+            }
+
+            // timewarrior trouble, one line each: a different database
+            // than your terminal, conflict copies timew cannot see, or a
+            // command that failed.
+            Rectangle {
+                readonly property string message: {
+                    const out = [];
+                    if (taskStore.timewMismatch !== "")
+                        out.push("⚠  timew here uses " + taskStore.timewMismatch + ", not " + taskStore.timewData + " — set TIMEWARRIORDB in hypr env.lua so Hyprland apps see your synced data.");
+
+                    if (taskStore.timewConflicts.length > 0)
+                        out.push("⚠  " + taskStore.timewConflicts.length + " Syncthing conflict cop" + (taskStore.timewConflicts.length === 1 ? "y" : "ies") + " in the timew data folder — time in them is missing from every report: " + taskStore.timewConflicts.join(", "));
+
+                    if (taskStore.timewError !== "")
+                        out.push("✕  timew: " + taskStore.timewError);
+
+                    return out.join("\n");
+                }
+
+                visible: message !== ""
+                width: parent.width
+                implicitHeight: timewWarn.implicitHeight + 14
+                radius: 8
+                color: Qt.alpha(Colors.warn, 0.12)
+                border.width: 1
+                border.color: Qt.alpha(Colors.warn, 0.45)
+
+                Text {
+                    id: timewWarn
+
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 7
+                    text: parent.message
                     wrapMode: Text.WordWrap
                     font.family: "JetBrainsMono Nerd Font"
                     font.pixelSize: 10
@@ -1693,8 +1897,60 @@ PanelWindow {
                                 anchors.rightMargin: 8
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: !rowItem.editing
-                                width: catPill.visible ? catPill.width : 0
+                                width: (catPill.visible ? catPill.width : 0) + (timerChip.visible ? timerChip.width + (catPill.visible ? 6 : 0) : 0)
                                 height: 17
+
+                                // The task's timer: a live clock while it
+                                // runs, its total once it has any time.
+                                Rectangle {
+                                    id: timerChip
+
+                                    readonly property bool running: rowItem.isTask && taskStore.isRunning(rowItem.task.timer)
+                                    readonly property double total: rowItem.isTask && rowItem.task.timer ? (taskStore.timerTotals[rowItem.task.timer] ?? 0) : 0
+
+                                    visible: rowItem.isTask && rowItem.task.timer !== null && (running || total >= 1)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.right: catPill.visible ? catPill.left : parent.right
+                                    anchors.rightMargin: catPill.visible ? 6 : 0
+                                    implicitWidth: timerLbl.implicitWidth + 12
+                                    width: implicitWidth
+                                    height: 17
+                                    radius: 8
+                                    color: running ? Qt.alpha(Colors.accent, 0.2) : "transparent"
+                                    border.width: running ? 0 : 1
+                                    border.color: Qt.alpha(Colors.outline, 0.8)
+
+                                    Text {
+                                        id: timerLbl
+
+                                        anchors.centerIn: parent
+                                        text: timerChip.running ? "● " + root.activeClock : "⏱ " + Parse.fmtMinutes(timerChip.total)
+                                        font.family: "JetBrainsMono Nerd Font"
+                                        font.pixelSize: 9
+                                        font.weight: timerChip.running ? Font.DemiBold : Font.Normal
+                                        color: timerChip.running ? Colors.accent : Colors.textFaint
+                                    }
+
+                                    SequentialAnimation on opacity {
+                                        running: timerChip.running
+                                        loops: Animation.Infinite
+                                        alwaysRunToEnd: true
+
+                                        NumberAnimation {
+                                            to: 0.55
+                                            duration: 900
+                                            easing.type: Easing.InOutSine
+                                        }
+
+                                        NumberAnimation {
+                                            to: 1
+                                            duration: 900
+                                            easing.type: Easing.InOutSine
+                                        }
+
+                                    }
+
+                                }
 
                                 Rectangle {
                                     id: catPill
@@ -1750,6 +2006,13 @@ PanelWindow {
 
                                 TinyBtn {
                                     visible: rowItem.mode === "open"
+                                    label: rowItem.isTask && taskStore.isRunning(rowItem.task.timer) ? "stop" : "track"
+                                    tint: Colors.accent
+                                    onClicked: root.toggleTimer(rowItem.task)
+                                }
+
+                                TinyBtn {
+                                    visible: rowItem.mode === "open"
                                     label: "cancel"
                                     onClicked: root.act(rowItem.task.raw, "cancel")
                                 }
@@ -1772,6 +2035,7 @@ PanelWindow {
                                     tint: Colors.danger
                                     onClicked: {
                                         if (rowItem.confirming) {
+                                            root.stopTimerOf(rowItem.task.raw);
                                             taskStore.remove(rowItem.task.raw);
                                             root.confirmRaw = "";
                                         } else {
@@ -2281,12 +2545,72 @@ PanelWindow {
 
         }
 
+        // First t on a task: what to call its timer. Short, because it is
+        // also what you would type in a terminal (timew start tasker).
+        Rectangle {
+            id: timerAsk
+
+            visible: root.timerAskRaw !== ""
+            z: 190
+            anchors.centerIn: parent
+            width: 440
+            height: askCol.implicitHeight + 28
+            radius: 12
+            color: Colors.mantle
+            border.width: 1
+            border.color: Qt.alpha(Colors.accent, 0.5)
+
+            MouseArea {
+                anchors.fill: parent
+            }
+
+            Column {
+                id: askCol
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 14
+                spacing: 8
+
+                Text {
+                    width: parent.width
+                    text: "Timer for “" + (root.timerAskTask ? root.timerAskTask.text : "") + "”"
+                    elide: Text.ElideRight
+                    font.family: "JetBrainsMono Nerd Font"
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    color: Colors.textMain
+                }
+
+                Field {
+                    id: timerField
+
+                    width: parent.width
+                    placeholder: "timer name"
+                    onSubmitted: root.confirmTimer()
+                    onEdited: root.timerAskError = ""
+                }
+
+                Text {
+                    width: parent.width
+                    text: root.timerAskError !== "" ? root.timerAskError : "timew start " + Parse.cleanTimer(timerField.text) + (root.timerAskTask && root.timerAskTask.category ? " @" + root.timerAskTask.category : "")
+                    wrapMode: Text.WordWrap
+                    font.family: "JetBrainsMono Nerd Font"
+                    font.pixelSize: 10
+                    color: root.timerAskError !== "" ? Colors.danger : Colors.textFaint
+                }
+
+            }
+
+        }
+
         // ? -- every key in one place.
         Rectangle {
             id: helpPanel
 
-            readonly property var normalKeys: [["j k  ↓ ↑", "move"], ["gg  G", "top / bottom"], ["ctrl+d  ctrl+u", "half a page"], ["space  x", "done · undo · restore"], ["e  enter", "edit the text"], ["c", "cancel · restore"], ["dd  then y", "delete"], ["@", "category"], ["1-9  0", "importance · none"], ["/", "search"], ["f  F", "category filter · clear filters"], ["a  o", "new task"], ["space on a header", "fold / unfold"], ["za", "fold this section"], ["gt  gT", "next / previous tab"], ["h l", "stats range"], ["tab  shift+tab", "into the fields"], ["q  esc", "close"]]
-            readonly property var insertKeys: [["enter", "add · save"], ["ctrl+enter", "add and close"], ["@name  !N", "category, importance inline"], ["tab", "complete @category"], ["ctrl+w  ctrl+u", "delete word · line"], ["ctrl+s", "save settings"], ["esc", "back to NORMAL"]]
+            readonly property var normalKeys: [["j k  ↓ ↑", "move"], ["gg  G", "top / bottom"], ["ctrl+d  ctrl+u", "half a page"], ["space  x", "done · undo · restore"], ["t", "start / stop its timer"], ["T", "stop whatever is running"], ["e  enter", "edit the text"], ["c", "cancel · restore"], ["dd  then y", "delete"], ["@", "category"], ["1-9  0", "importance · none"], ["/", "search"], ["f  F", "category filter · clear filters"], ["a  o", "new task"], ["space on a header", "fold / unfold"], ["za", "fold this section"], ["gt  gT", "next / previous tab"], ["h l", "stats range"], ["t on stats", "done ↔ time"], ["tab  shift+tab", "into the fields"], ["q  esc", "close"]]
+            readonly property var insertKeys: [["enter", "add · save"], ["ctrl+enter", "add and close"], ["@name  !N  ~name", "category, importance, timer"], ["tab", "complete @category"], ["ctrl+w  ctrl+u", "delete word · line"], ["ctrl+s", "save settings"], ["esc", "back to NORMAL"]]
             readonly property var pickerKeys: [["type", "filter"], ["↑ ↓  ctrl+n ctrl+p", "move"], ["enter", "pick"], ["esc", "close"]]
 
             visible: root.showHelp

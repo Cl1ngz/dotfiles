@@ -4,6 +4,10 @@
 // has no exports. Loading it here strips that line and evaluates the
 // rest, which keeps the shipped file free of test scaffolding.
 
+// Day boundaries are local time; pin the zone so results do not depend
+// on the machine running the tests.
+process.env.TZ = "Europe/Warsaw";
+
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -753,6 +757,95 @@ eq(
     mondayStart.getDate(),
   "2026-10-5",
 );
+
+// --- ~timer token ------------------------------------------------------
+
+const TIMED = `# Tasks
+
+- [ ] fix tasker @job !1 ~tasker
+- [ ] plain one
+- [ ] ~~struck~~ through
+- [ ] a~b is not a timer
+`;
+const tt = P.readTasks(TIMED, cfg);
+eq("timer parsed", tt[0].timer, "tasker");
+eq("timer removed from text", tt[0].text, "fix tasker");
+eq("category still found next to a timer", tt[0].category, "job");
+eq("no timer is null", tt[1].timer, null);
+eq("strikethrough is not a timer", tt[2].timer, null);
+eq("strikethrough text kept", tt[2].text, "~~struck~~ through");
+eq("mid-word tilde is not a timer", tt[3].timer, null);
+
+// Round trip with a timer on the line: an unrelated edit leaves it.
+r = P.editTask(TIMED, "- [ ] plain one", { text: "plain edited" }, cfg);
+ok("timer line untouched by another edit", r.text.indexOf("- [ ] fix tasker @job !1 ~tasker") !== -1, r.text);
+// Editing the timed task keeps its timer unless asked.
+r = P.editTask(TIMED, "- [ ] fix tasker @job !1 ~tasker", { text: "fix tasker keyboard" }, cfg);
+ok("rename keeps the timer", r.text.indexOf("- [ ] fix tasker keyboard @job !1 ~tasker") !== -1, r.text);
+r = P.editTask(TIMED, "- [ ] plain one", { timer: "plain" }, cfg);
+ok("timer added in canonical place", r.text.indexOf("- [ ] plain one ~plain") !== -1, r.text);
+r = P.editTask(TIMED, "- [ ] fix tasker @job !1 ~tasker", { timer: null }, cfg);
+ok("timer can be removed", r.text.indexOf("- [ ] fix tasker @job !1\n") !== -1, r.text);
+// Ticking keeps it, before the date.
+r = P.tick(TIMED, "- [ ] fix tasker @job !1 ~tasker", cfg, "2026-12-09");
+ok("tick keeps timer before the date", r.text.indexOf("- [x] fix tasker @job !1 ~tasker ✅ 2026-12-09") !== -1, r.text);
+// Renaming a category keeps it.
+r = P.renameCategory(TIMED, "job", "work", cfg);
+ok("category rename keeps timer", r.text.indexOf("- [ ] fix tasker @work !1 ~tasker") !== -1, r.text);
+// Added with a timer.
+r = P.addTask("# Tasks\n", { text: "new", category: "job", importance: 2, timer: "nw" }, cfg);
+ok("add writes the timer", r.text.indexOf("- [ ] new @job !2 ~nw") !== -1, r.text);
+
+eq("suggest: two words", P.timerSuggest("fix tasker"), "fix-tasker");
+eq("suggest: short words take a third", P.timerSuggest("my own screenshot tool"), "my-own-screenshot");
+eq("suggest: one long word", P.timerSuggest("dotfiles script that check"), "dotfiles");
+eq("suggest: polish folded", P.timerSuggest("Zażółć gęślą jaźń"), "zazolc-gesla");
+eq("suggest: nothing usable", P.timerSuggest("!!!"), "task");
+eq("clean: spaces and markers", P.cleanTimer("  @~my timer~ "), "my-timer");
+
+// --- timewarrior export ------------------------------------------------
+
+// Real `timew export` output (timew 1.7.1), tags as timew sorts them.
+const EXPORT = `[
+{"id":4,"start":"20261208T080000Z","end":"20261208T093000Z","tags":["@job","tasker"]},
+{"id":3,"start":"20261208T223000Z","end":"20261208T234500Z","tags":["@home","night thing"]},
+{"id":2,"start":"20261209T100000Z","end":"20261209T101500Z","tags":["research","uni"]},
+{"id":1,"start":"20261209T181202Z","tags":["@job","tasker"]}
+]`;
+// Warsaw time (UTC+1 in December), pinned at the top of this file.
+const iv = P.readTimew(EXPORT);
+eq("intervals read", iv.length, 4);
+eq("names vs categories", JSON.stringify([iv[0].names, iv[0].cats]), JSON.stringify([["tasker"], ["job"]]));
+eq("open interval has no end", iv[3].end, null);
+eq("active is the open one", P.activeInterval(iv).label, "tasker");
+eq("multi-name label", iv[2].label, "research, uni");
+eq("bad json is empty, not a crash", P.readTimew("not json").length, 0);
+
+const tcfg = { categories: [{ name: "job" }, { name: "home" }], importance: [] };
+const now = Date.UTC(2026, 11, 9, 19, 12, 2); // 1h after the open one started
+const ts = P.buildTimeStats(iv, tcfg, now, { tasker: 1 });
+// 09:00-10:30 local on the 8th = 90 min
+eq("day minutes", Math.round(ts.byDate["2026-12-08"].cat.job), 90);
+// 23:30-00:45 local: 30 min on the 8th, 45 on the 9th
+eq("split at midnight, first day", Math.round(ts.byDate["2026-12-08"].cat.home), 30);
+eq("split at midnight, second day", Math.round(ts.byDate["2026-12-09"].cat.home), 45);
+// running one counts up to now: 60 min
+eq("running interval counted to now", Math.round(ts.byDate["2026-12-09"].cat.job), 60);
+eq("no @category is uncategorized", Math.round(ts.byDate["2026-12-09"].cat.uncategorized), 15);
+eq("importance via the task's timer", Math.round(ts.byDate["2026-12-08"].imp[1]), 90);
+eq("total minutes", Math.round(ts.total), 90 + 75 + 15 + 60);
+eq("countOn works on minutes", Math.round(P.countOn(ts, "2026-12-09", "job", null)), 60);
+const tag = P.aggregateRange(ts, "2026-12-08", "2026-12-09", null, null);
+eq("aggregateRange on minutes", Math.round(tag.total), 240);
+const top = P.topTimers(ts, "2026-12-08", "2026-12-09", null, null, { tasker: 1 });
+eq("top timer first", top[0].label, "tasker");
+eq("top timer minutes", Math.round(top[0].minutes), 150);
+eq("top respects category", P.topTimers(ts, "2026-12-08", "2026-12-09", "home", null, {}).length, 1);
+eq("top respects importance", P.topTimers(ts, "2026-12-08", "2026-12-09", null, 1, { tasker: 1 }).length, 1);
+const tot = P.timerTotals(iv, now);
+eq("timer totals", Math.round(tot.tasker), 150);
+eq("fmt minutes", [P.fmtMinutes(45), P.fmtMinutes(125), P.fmtMinutes(120)].join(","), "45m,2h 05m,2h");
+eq("fmt clock", P.fmtClock(102 * 60000), "1:42");
 
 // --- report -----------------------------------------------------------
 

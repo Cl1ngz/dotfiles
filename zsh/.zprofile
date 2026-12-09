@@ -34,3 +34,7 @@ export LESS_TERMCAP_ue="$(printf '%b' '[0m')"
 
 # MPD daemon start (if no other user instance exists)
 [[ ! -s ~/.config/mpd/pid ]] && mpd
+
+
+# Timewarrior database location
+export TIMEWARRIORDB="$HOME/Documents/timewarrior"

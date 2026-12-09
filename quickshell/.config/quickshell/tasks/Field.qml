@@ -35,6 +35,12 @@ Rectangle {
         fi.forceActiveFocus();
     }
 
+    // Prefilled text you will usually replace: typing overwrites it,
+    // Enter keeps it.
+    function selectAll() {
+        fi.selectAll();
+    }
+
     function enterKey(e) {
         if (e.modifiers & Qt.ControlModifier)
             field.ctrlSubmitted();

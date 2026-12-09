@@ -77,9 +77,46 @@ Item {
     // the second keypress must not be silently thrown away.
     property var opQueue: []
 
+    // ---- timewarrior ----------------------------------------------------
+    //
+    // timew is the only place time is recorded: this runs `timew start`,
+    // `timew stop` and `timew export`, and never touches its files.
+
+    // Your synced timew data folder. Used only to check that the timew
+    // this dashboard runs (started from Hyprland, not your shell) sees
+    // the same database as your terminal.
+    property string timewData: "/home/cl1ngz/Documents/timewarrior/data"
+    property bool timewOk: false
+    property bool timewLoaded: false
+    // The data folder timew actually uses, resolved, when it differs
+    // from timewData. Empty when they match.
+    property string timewMismatch: ""
+    // Syncthing conflict copies in the timew data folder. timew ignores
+    // them, so whatever is in them is missing from every report.
+    property var timewConflicts: []
+    property string timewError: ""
+    property var intervals: []
+    // The running interval, or null.
+    property var active: null
+    property var timeStats: ({
+        "byDate": ({
+        }),
+        "total": 0,
+        "first": null,
+        "last": null
+    })
+    // All-time minutes per timer name.
+    property var timerTotals: ({
+    })
+    // timer name -> importance of the task carrying it.
+    property var timerImp: ({
+    })
+    property var timewQueue: []
+
     // Not named `changed`: QML generates <prop>Changed signals for every
     // property, and a bare `changed` invites a collision with one.
     signal refreshed()
+    signal timeRefreshed()
 
     function reload() {
         readConfig.running = false;
@@ -91,6 +128,61 @@ Item {
         tasks = a.tasks;
         stats = a.stats;
         needsStamp = a.needsStamp;
+        const imp = {
+        };
+        for (const t of a.tasks) {
+            if (t.timer && imp[t.timer] === undefined)
+                imp[t.timer] = t.importance;
+
+        }
+        timerImp = imp;
+        if (timewLoaded)
+            rebuildTime();
+
+    }
+
+    // ---- timewarrior ------------------------------------------------------
+
+    function rebuildTime() {
+        const now = Date.now();
+        timeStats = Parse.buildTimeStats(intervals, config, now, timerImp);
+        timerTotals = Parse.timerTotals(intervals, now);
+    }
+
+    function reloadTime() {
+        timewRead.running = false;
+        timewRead.running = true;
+    }
+
+    function isRunning(name) {
+        return active !== null && name !== null && name !== undefined && active.names.indexOf(name) !== -1;
+    }
+
+    // Starting a timer while another runs switches to it: timew closes
+    // the open interval at the moment the new one starts.
+    function startTimer(name, category) {
+        timew(["start", name].concat(category ? ["@" + category] : []));
+    }
+
+    function stopTimer() {
+        timew(["stop"]);
+    }
+
+    // timew commands run one at a time, in order, each followed by a
+    // re-read -- the same discipline as the file writes.
+    function timew(args) {
+        timewQueue = timewQueue.concat([args]);
+        pumpTimew();
+    }
+
+    function pumpTimew() {
+        if (timewCmd.running || timewQueue.length === 0)
+            return ;
+
+        const next = timewQueue[0];
+        timewQueue = timewQueue.slice(1);
+        timewCmd.command = ["timew"].concat(next).concat([":quiet"]);
+        timewCmd.running = true;
     }
 
     function enqueueWrite(path, content) {
@@ -251,7 +343,9 @@ Item {
     // phone, where nothing writes a date at all.
     Component.onCompleted: {
         conflictScan.running = true;
+        timewProbe.running = true;
         reload();
+        reloadTime();
     }
     onRefreshed: {
         if (!loaded || busy)
@@ -476,6 +570,93 @@ Item {
             }
         }
 
+    }
+
+    // ---- timewarrior processes -----------------------------------------------
+
+    Process {
+        id: timewRead
+
+        command: ["sh", "-c", 'command -v timew >/dev/null 2>&1 || { echo NOTIMEW; exit 0; }; timew export']
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (text.trim() === "NOTIMEW") {
+                    store.timewOk = false;
+                    store.timewLoaded = false;
+                    return ;
+                }
+                store.timewOk = true;
+                store.intervals = Parse.readTimew(text);
+                store.active = Parse.activeInterval(store.intervals);
+                store.timewLoaded = true;
+                store.rebuildTime();
+                store.timeRefreshed();
+            }
+        }
+
+    }
+
+    // Which database does timew see from here, and does it hold any
+    // Syncthing conflict copies? Asked of timew itself (`diagnostics`),
+    // so a symlink, TIMEWARRIORDB or the default location all resolve.
+    Process {
+        id: timewProbe
+
+        command: ["sh", "-c", 'command -v timew >/dev/null 2>&1 || exit 0; ' + 'db=$(timew diagnostics 2>/dev/null | sed -n "s/^ *Database: \\(.*\\) (.*/\\1/p" | head -n 1); ' + '[ -n "$db" ] || exit 0; ' + 'echo "SEEN $(readlink -m "$db/data")"; ' + 'echo "WANT $(readlink -m "$1")"; ' + 'for f in "$db"/data/*sync-conflict*; do [ -e "$f" ] && echo "CONFLICT ${f##*/}"; done; true', "--", store.timewData]
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let seen = "", want = "";
+                const conflicts = [];
+                for (const line of text.split("\n")) {
+                    if (line.startsWith("SEEN "))
+                        seen = line.slice(5);
+                    else if (line.startsWith("WANT "))
+                        want = line.slice(5);
+                    else if (line.startsWith("CONFLICT "))
+                        conflicts.push(line.slice(9));
+                }
+                store.timewMismatch = (store.timewData !== "" && seen !== "" && seen !== want) ? seen : "";
+                store.timewConflicts = conflicts;
+            }
+        }
+
+    }
+
+    Process {
+        id: timewCmd
+
+        stdout: StdioCollector {
+        }
+
+        stderr: StdioCollector {
+            id: timewErr
+        }
+
+        onExited: (code) => {
+            const msg = timewErr.text.trim();
+            // Stopping with nothing running is not worth a red banner.
+            store.timewError = (code !== 0 && msg.indexOf("no active time tracking") === -1) ? (msg || ("timew exited " + code)) : "";
+            if (store.timewQueue.length > 0) {
+                store.pumpTimew();
+                return ;
+            }
+            store.reloadTime();
+            // The bar's timer pill lives in another process; tell it now
+            // instead of waiting for its next poll. Harmless if the bar
+            // is not running.
+            Quickshell.execDetached(["sh", "-c", 'qs -p "$HOME/.config/quickshell/bar.qml" ipc call timew refresh >/dev/null 2>&1']);
+        }
+    }
+
+    // Keeps a running timer's minutes current in the stats, and picks up
+    // anything started or stopped from a terminal meanwhile.
+    Timer {
+        interval: 60000
+        repeat: true
+        running: store.timewOk
+        onTriggered: store.reloadTime()
     }
 
 }

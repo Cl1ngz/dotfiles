@@ -55,6 +55,10 @@ PanelWindow {
             anchors.verticalCenter: parent.verticalCenter
         }
 
+        TimewPill {
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
         PowerProfile {
             anchors.verticalCenter: parent.verticalCenter
         }

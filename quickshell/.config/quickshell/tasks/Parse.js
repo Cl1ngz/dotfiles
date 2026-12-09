@@ -8,6 +8,7 @@
 //
 // @name  category, matched against config.md
 // !N     importance, matched against config.md
+// ~name  timewarrior timer: the tag this task is tracked under
 // \u2705     completion date (the Tasks plugin's marker, written by us)
 //
 // A category is "@name" rather than "#name" on purpose: see CAT_RE.
@@ -62,6 +63,11 @@ var IMP_RE = /(^|[ \t])!(\d+)(?=[ \t]|$)/;
 // carried through untouched.
 var CAT_RE = /(^|[ \t])@([^\s@]+)/g;
 
+// Timer marker: the timewarrior tag a task is tracked under. A whole
+// token after whitespace, so Obsidian's ~~strikethrough~~ (two tildes,
+// no name right after the first) is never read as one.
+var TIMER_RE = /(^|[ \t])~([^\s~]+)(?=[ \t]|$)/;
+
 // Used only by the one-off migration below, never by normal parsing.
 var LEGACY_PREFIX = "#";
 
@@ -114,6 +120,7 @@ function splitBody(body, categoryNames) {
     var doneDate = null;
     var importance = null;
     var category = null;
+    var timer = null;
 
     var m = DATE_RE.exec(rest);
     if (m) {
@@ -124,6 +131,12 @@ function splitBody(body, categoryNames) {
     m = IMP_RE.exec(rest);
     if (m) {
         importance = parseInt(m[2], 10);
+        rest = rest.slice(0, m.index) + m[1] + rest.slice(m.index + m[0].length);
+    }
+
+    m = TIMER_RE.exec(rest);
+    if (m) {
+        timer = m[2];
         rest = rest.slice(0, m.index) + m[1] + rest.slice(m.index + m[0].length);
     }
 
@@ -146,18 +159,20 @@ function splitBody(body, categoryNames) {
         text: rest.replace(/[ \t]{2,}/g, " ").trim(),
         category: category,
         importance: importance,
+        timer: timer,
         doneDate: doneDate
     };
 }
 
 // The one place a task line is written. Token order is fixed here:
-// text, @category, !N, done date.
+// text, @category, !N, ~timer, done date.
 function renderTask(t) {
     var s = t.indent + t.bullet + " [" + t.mark + "]";
     var body = t.text;
     if (t.category) body += (body ? " " : "") + "@" + t.category;
     if (t.importance !== null && t.importance !== undefined)
         body += (body ? " " : "") + "!" + t.importance;
+    if (t.timer) body += (body ? " " : "") + "~" + t.timer;
     if (t.doneDate) body += (body ? " " : "") + DONE_MARK + " " + t.doneDate;
     return body === "" ? s : s + " " + body;
 }
@@ -214,6 +229,7 @@ function parseDoc(text, categoryNames) {
                 text: parts.text,
                 category: parts.category,
                 importance: parts.importance,
+                timer: parts.timer,
                 doneDate: parts.doneDate,
                 headingDate: curHeading,
                 inDone: inDone
@@ -268,6 +284,7 @@ function readTasks(text, cfg) {
             text: t.text,
             category: t.category,
             importance: t.importance,
+            timer: t.timer,
             doneDate: t.doneDate,
             effectiveDate: t.doneDate || (t.done ? t.headingDate : null),
             done: t.done,
@@ -307,6 +324,7 @@ function analyze(text, cfg) {
             text: t.text,
             category: t.category,
             importance: t.importance,
+            timer: t.timer,
             doneDate: t.doneDate,
             effectiveDate: eff,
             done: t.done,
@@ -521,6 +539,7 @@ function editTask(text, raw, fields, cfg) {
     if (fields.importance !== undefined)
         t.importance = (fields.importance === null || fields.importance === "")
             ? null : parseInt(fields.importance, 10);
+    if (fields.timer !== undefined) t.timer = fields.timer || null;
     doc.lines[t.line] = renderTask(t);
     return result(true, joinLines(doc));
 }
@@ -543,6 +562,7 @@ function addTask(text, fields, cfg) {
         category: fields.category || null,
         importance: (fields.importance === null || fields.importance === undefined
                      || fields.importance === "") ? null : parseInt(fields.importance, 10),
+        timer: fields.timer || null,
         doneDate: null
     });
     var at = openSectionEnd(doc);
@@ -904,4 +924,194 @@ function bestDay(stats, category, importance) {
         if (n > best.count) best = { date: d, count: n };
     }
     return best;
+}
+
+// ---------------------------------------------------------------------
+// timewarrior
+// ---------------------------------------------------------------------
+//
+// Timewarrior is the only place time is recorded. This module never
+// writes its data: the dashboard runs `timew start / stop` and reads
+// `timew export`, which is JSON like
+//
+//   [{"id":1,"start":"20261209T181202Z","end":"20261209T190000Z",
+//     "tags":["@job","tasker"]}, ...]
+//
+// Times are UTC. The running interval has no "end". Tags starting with
+// "@" are categories (the same marker as in tasks.md); every other tag
+// is the timer's name.
+
+// A short timer name from a task's text, for the prompt to start from:
+// "fix tasker" -> "fix-tasker", "my own screenshot tool" ->
+// "my-own-screenshot". Polish letters are folded to ASCII so the name
+// is easy to type in a terminal.
+var FOLD = { "ą": "a", "ć": "c", "ę": "e", "ł": "l", "ń": "n", "ó": "o", "ś": "s", "ź": "z", "ż": "z" };
+
+function timerSuggest(text) {
+    var words = (text || "").toLowerCase().replace(/[ąćęłńóśźż]/g, function (c) { return FOLD[c]; })
+        .split(/[^a-z0-9]+/).filter(function (w) { return w !== ""; });
+    var out = [];
+    for (var i = 0; i < words.length && out.length < 3; i++) {
+        out.push(words[i]);
+        if (out.join("-").length >= 8) break;
+    }
+    return out.length ? out.join("-") : "task";
+}
+
+// What a typed name becomes: no spaces (it is one token in tasks.md and
+// one argument in a terminal), no leading @ or ~ (those are markers).
+function cleanTimer(name) {
+    return (name || "").trim().replace(/\s+/g, "-").replace(/^[@~]+/, "").replace(/~/g, "");
+}
+
+function parseTimewDate(s) {
+    var m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(s || "");
+    if (!m) return null;
+    return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+}
+
+// `timew export` text -> intervals, oldest first.
+//   { start, end (ms, null while running), names: [..], cats: [..],
+//     label: "name" or "a, b" or "" }
+function readTimew(jsonText) {
+    var arr;
+    try { arr = JSON.parse(jsonText || "[]"); } catch (e) { return []; }
+    if (!Array.isArray(arr)) return [];
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+        var x = arr[i];
+        var start = parseTimewDate(x.start);
+        if (start === null) continue;
+        var end = x.end ? parseTimewDate(x.end) : null;
+        var names = [], cats = [];
+        var tags = x.tags || [];
+        for (var k = 0; k < tags.length; k++) {
+            var tag = "" + tags[k];
+            if (tag.charAt(0) === "@" && tag.length > 1) cats.push(tag.slice(1));
+            else names.push(tag);
+        }
+        out.push({ start: start, end: end, names: names, cats: cats, label: names.join(", ") });
+    }
+    out.sort(function (a, b) { return a.start - b.start; });
+    return out;
+}
+
+function activeInterval(intervals) {
+    for (var i = intervals.length - 1; i >= 0; i--)
+        if (intervals[i].end === null) return intervals[i];
+    return null;
+}
+
+// The category an interval counts under: its first @tag that is a
+// configured category, else "uncategorized" -- the same bucket the
+// done-count stats use, so the category filter means the same thing.
+function intervalCategory(iv, names) {
+    for (var i = 0; i < iv.cats.length; i++)
+        if (names.indexOf(iv.cats[i]) !== -1) return iv.cats[i];
+    return "uncategorized";
+}
+
+// Per-day minutes, in the same shape as the done-count stats
+// ({ byDate: { date: { total, cat, imp } } }), so countOn,
+// aggregateRange, bucketBars and both charts work on it unchanged --
+// they just add up minutes instead of tasks. An interval is split at
+// local midnight, so a session from 23:30 to 00:45 is 30 minutes on one
+// day and 45 on the next. The running interval counts up to `nowMs`.
+//
+//   timerImp: { timerName: importance } from tasks.md, so the
+//   importance filter works for time too.
+//   e.tc: { "cat\u0001label": minutes } for the per-timer list.
+function buildTimeStats(intervals, cfg, nowMs, timerImp) {
+    var names = catNames(cfg);
+    var imps = timerImp || {};
+    var byDate = {};
+    var total = 0, first = null, last = null;
+    var now = nowMs === undefined ? Date.now() : nowMs;
+
+    for (var i = 0; i < intervals.length; i++) {
+        var iv = intervals[i];
+        var end = iv.end === null ? now : iv.end;
+        if (end <= iv.start) continue;
+        var cat = intervalCategory(iv, names);
+        var imp = null;
+        for (var n = 0; n < iv.names.length && imp === null; n++)
+            if (imps[iv.names[n]] !== undefined && imps[iv.names[n]] !== null) imp = imps[iv.names[n]];
+        var label = iv.label || "(no name)";
+
+        var t = iv.start;
+        while (t < end) {
+            var d = new Date(t);
+            var next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+            var stop = Math.min(end, next);
+            var min = (stop - t) / 60000;
+            var key = isoDate(d);
+            var e = byDate[key];
+            if (!e) { e = { total: 0, cat: {}, imp: {}, tc: {} }; byDate[key] = e; }
+            e.total += min;
+            e.cat[cat] = (e.cat[cat] || 0) + min;
+            if (imp !== null) e.imp[imp] = (e.imp[imp] || 0) + min;
+            var tk = cat + "\u0001" + label;
+            e.tc[tk] = (e.tc[tk] || 0) + min;
+            total += min;
+            if (first === null || key < first) first = key;
+            if (last === null || key > last) last = key;
+            t = stop;
+        }
+    }
+    return { byDate: byDate, total: total, first: first, last: last };
+}
+
+// Minutes per timer over a date range, biggest first, honouring the
+// same filters as the charts.
+function topTimers(stats, startIso, endIso, category, importance, timerImp) {
+    var sums = {};
+    var end = parseIso(endIso);
+    for (var d = parseIso(startIso); d <= end; d = addDays(d, 1)) {
+        var e = stats.byDate[isoDate(d)];
+        if (!e || !e.tc) continue;
+        for (var k in e.tc) {
+            var sep = k.indexOf("\u0001");
+            var cat = k.slice(0, sep), label = k.slice(sep + 1);
+            if (category && cat !== category) continue;
+            if (importance !== null && importance !== undefined) {
+                var li = timerImp ? timerImp[label] : undefined;
+                if (li !== importance) continue;
+            }
+            if (!sums[k]) sums[k] = { label: label, cat: cat, minutes: 0 };
+            sums[k].minutes += e.tc[k];
+        }
+    }
+    var out = [];
+    for (var key in sums) out.push(sums[key]);
+    out.sort(function (a, b) { return b.minutes - a.minutes; });
+    return out;
+}
+
+// All-time minutes per timer name, for the total shown on a task's row.
+function timerTotals(intervals, nowMs) {
+    var now = nowMs === undefined ? Date.now() : nowMs;
+    var out = {};
+    for (var i = 0; i < intervals.length; i++) {
+        var iv = intervals[i];
+        var end = iv.end === null ? now : iv.end;
+        if (end <= iv.start) continue;
+        for (var n = 0; n < iv.names.length; n++)
+            out[iv.names[n]] = (out[iv.names[n]] || 0) + (end - iv.start) / 60000;
+    }
+    return out;
+}
+
+// "45m", "2h 05m", "12h" -- for rows, stats and the bar.
+function fmtMinutes(min) {
+    var m = Math.round(min || 0);
+    if (m < 60) return m + "m";
+    var h = Math.floor(m / 60), r = m % 60;
+    return r === 0 ? h + "h" : h + "h " + (r < 10 ? "0" : "") + r + "m";
+}
+
+// Elapsed clock for a running timer: "0:07", "1:42".
+function fmtClock(ms) {
+    var m = Math.max(0, Math.floor(ms / 60000));
+    var h = Math.floor(m / 60), r = m % 60;
+    return h + ":" + (r < 10 ? "0" : "") + r;
 }

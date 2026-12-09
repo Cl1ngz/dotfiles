@@ -93,3 +93,4 @@ text/vnd.trolltech.linguist=vlc.desktop;
 video/vnd.avi=vlc.desktop;
 application/vnd.kde.kxmlguirc=nvim.desktop;
 application/x-tiled-tsx=nvim.desktop;
+audio/mpeg=vlc.desktop;

@@ -27,6 +27,11 @@ Item {
     property string filterCat: ""
     property var filterImp: null
     property bool pickerOpen: false
+    // Done counts or tracked minutes. Both tables have the same shape
+    // (byDate -> total / cat / imp), so every chart below works on
+    // either; only the labels change.
+    property bool timeMode: false
+    readonly property var src: timeMode ? store.timeStats : store.stats
     // The accent for every chart: the category's own colour when one is
     // selected, as the spec asks, otherwise the theme accent.
     readonly property color tone: {
@@ -65,7 +70,7 @@ Item {
             start = new Date(end.getFullYear() - 2, 0, 1);
             break;
         default:
-            start = store.stats.first ? fromIso(store.stats.first) : new Date(end.getFullYear(), 0, 1);
+            start = src.first ? fromIso(src.first) : new Date(end.getFullYear(), 0, 1);
             start = new Date(start.getFullYear(), 0, 1);
             break;
         }
@@ -76,11 +81,12 @@ Item {
     }
     // Both of these come from Parse.js, where they are unit-tested,
     // rather than being written out again in QML.
-    readonly property var agg: Parse.aggregateRange(store.stats, iso(span.start), iso(span.end), filterCat === "" ? null : filterCat, filterImp)
+    readonly property var agg: Parse.aggregateRange(src, iso(span.start), iso(span.end), filterCat === "" ? null : filterCat, filterImp)
     // Counted back from today regardless of the range: a streak is a
     // fact about now, and truncating it at the range start would show
     // "3" in week view for a streak that is really 40 days long.
-    readonly property int streakNow: Parse.currentStreak(store.stats, filterCat === "" ? null : filterCat, filterImp)
+    readonly property int streakNow: Parse.currentStreak(src, filterCat === "" ? null : filterCat, filterImp)
+    readonly property var timers: timeMode ? Parse.topTimers(src, iso(span.start), iso(span.end), filterCat === "" ? null : filterCat, filterImp, store.timerImp).slice(0, 8) : []
     // Bars: per day for week and month, per week for quarter and year,
     // per month beyond that. Anything else and a ten-year view would be
     // 3650 bars in a 690px box.
@@ -158,7 +164,37 @@ Item {
     }
 
     function countFor(dateStr) {
-        return Parse.countOn(store.stats, dateStr, filterCat === "" ? null : filterCat, filterImp);
+        return Parse.countOn(src, dateStr, filterCat === "" ? null : filterCat, filterImp);
+    }
+
+    // A number as the charts show it: tasks as-is, minutes as time.
+    function fmt(v) {
+        return timeMode ? Parse.fmtMinutes(v) : "" + v;
+    }
+
+    // Shorter, for labels squeezed over bars: "45m", "2.5h", "12h".
+    function fmtShort(v) {
+        if (!timeMode)
+            return "" + v;
+
+        if (v < 59.5)
+            return Math.round(v) + "m";
+
+        const h = v / 60;
+        return (h >= 10 ? Math.round(h) : Math.round(h * 10) / 10) + "h";
+    }
+
+    function taskForTimer(name) {
+        return store.tasks.find((t) => {
+            return t.timer === name;
+        }) ?? null;
+    }
+
+    function catColorOf(name) {
+        for (const c of store.config.categories) if (c.name === name) {
+            return c.color;
+        }
+        return Colors.textFaint;
     }
 
     function repaintAll() {
@@ -180,6 +216,7 @@ Item {
 
     implicitHeight: col.implicitHeight
     onRangeChanged: repaintAll()
+    onTimeModeChanged: repaintAll()
     onFilterCatChanged: repaintAll()
     onFilterImpChanged: repaintAll()
     onWidthChanged: repaintAll()
@@ -190,6 +227,12 @@ Item {
     Connections {
         function onRefreshed() {
             statsView.repaintAll();
+        }
+
+        function onTimeRefreshed() {
+            if (statsView.timeMode)
+                statsView.repaintAll();
+
         }
 
         target: statsView.store
@@ -206,10 +249,29 @@ Item {
         anchors.right: parent.right
         spacing: 10
 
-        // range picker
+        // what to count, then the range
         Flow {
             width: col.width
             spacing: 5
+
+            Chip {
+                label: "done"
+                tint: Colors.accent
+                active: !statsView.timeMode
+                onClicked: statsView.timeMode = false
+            }
+
+            Chip {
+                label: "time"
+                tint: Colors.accent
+                active: statsView.timeMode
+                onClicked: statsView.timeMode = true
+            }
+
+            Item {
+                width: 10
+                height: 1
+            }
 
             Repeater {
                 model: statsView.rangeNames
@@ -308,8 +370,8 @@ Item {
             spacing: 8
 
             Stat {
-                value: "" + statsView.agg.total
-                caption: "done"
+                value: statsView.fmt(statsView.agg.total)
+                caption: statsView.timeMode ? "tracked" : "done"
             }
 
             Stat {
@@ -323,7 +385,7 @@ Item {
             }
 
             Stat {
-                value: "" + statsView.agg.best.count
+                value: statsView.fmt(statsView.agg.best.count)
                 caption: statsView.agg.best.date ? "best \u00b7 " + statsView.agg.best.date.slice(5) : "best day"
             }
 
@@ -409,7 +471,12 @@ Item {
                     ctx.fillStyle = Colors.textFaint;
                     let lastMonth = -1;
                     for (let w = 0; w < g.weeks; w++) {
-                        const d = Parse.addDays(g.gridStart, w * 7);
+                        // The first column starts on a Monday that can
+                        // fall in the previous month; label it by the
+                        // range's own start, or "Dec" and "Jan" print
+                        // on top of each other.
+                        const wd = Parse.addDays(g.gridStart, w * 7);
+                        const d = wd < statsView.span.start ? statsView.span.start : wd;
                         if (d.getMonth() !== lastMonth) {
                             lastMonth = d.getMonth();
                             ctx.fillText(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][lastMonth], labelW + w * step, 7);
@@ -513,7 +580,7 @@ Item {
                     ctx.stroke();
                     if (max === 0) {
                         ctx.fillStyle = Colors.textFaint;
-                        ctx.fillText("nothing completed in this range", 2, plotH / 2);
+                        ctx.fillText(statsView.timeMode ? "nothing tracked in this range" : "nothing completed in this range", 2, plotH / 2);
                         return ;
                     }
                     // A faint line at the peak gives the bars a scale
@@ -524,7 +591,7 @@ Item {
                     ctx.lineTo(width, 8.5);
                     ctx.stroke();
                     ctx.fillStyle = Colors.textFaint;
-                    ctx.fillText("" + max, 2, 6);
+                    ctx.fillText(statsView.fmtShort(max), 2, 6);
                     // Roughly one label per 44px, so a year of weeks
                     // does not smear into a grey band.
                     const everyN = Math.max(1, Math.ceil(data.length / Math.max(1, Math.floor(width / 44))));
@@ -550,7 +617,8 @@ Item {
                             // enough that it will not collide.
                             if (barW >= 14) {
                                 ctx.fillStyle = Colors.textFaint;
-                                ctx.fillText("" + b.count, x + barW / 2 - 3, plotH - h - 4);
+                                const lbl = statsView.fmtShort(b.count);
+                                ctx.fillText(lbl, x + barW / 2 - lbl.length * 2.6, plotH - h - 4);
                             }
                         }
                         if (i % everyN === 0) {
@@ -563,10 +631,123 @@ Item {
 
         }
 
-        Text {
-            visible: statsView.agg.total === 0
+        // Where the time went: one row per timer, biggest first.
+        Column {
+            visible: statsView.timeMode && statsView.timers.length > 0
             width: col.width
-            text: "Nothing completed in this range."
+            spacing: 4
+
+            Text {
+                text: "TIMERS"
+                font.family: "JetBrainsMono Nerd Font"
+                font.pixelSize: 9
+                font.letterSpacing: 1
+                color: Colors.textFaint
+            }
+
+            Repeater {
+                model: statsView.timers
+
+                Item {
+                    id: timerRow
+
+                    required property var modelData
+                    readonly property var task: statsView.taskForTimer(modelData.label)
+                    readonly property real share: statsView.timers.length > 0 ? modelData.minutes / statsView.timers[0].minutes : 0
+
+                    width: col.width
+                    height: 22
+
+                    Rectangle {
+                        id: tDot
+
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: timerRow.modelData.cat === "uncategorized" ? Colors.textFaint : statsView.catColorOf(timerRow.modelData.cat)
+                    }
+
+                    Text {
+                        id: tName
+
+                        anchors.left: tDot.right
+                        anchors.leftMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 150
+                        text: timerRow.modelData.label
+                        elide: Text.ElideRight
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 11
+                        color: Colors.textMain
+                    }
+
+                    Text {
+                        anchors.left: tName.right
+                        anchors.leftMargin: 6
+                        anchors.right: tBar.left
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: timerRow.task ? timerRow.task.text + (timerRow.task.done ? "  ✓" : "") : ""
+                        elide: Text.ElideRight
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 10
+                        color: Colors.textFaint
+                    }
+
+                    Rectangle {
+                        id: tBar
+
+                        anchors.right: tVal.left
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 160
+                        height: 6
+                        radius: 3
+                        color: Colors.surface0
+
+                        Rectangle {
+                            width: Math.max(3, parent.width * timerRow.share)
+                            height: parent.height
+                            radius: 3
+                            color: Qt.alpha(statsView.tone, 0.85)
+                        }
+
+                    }
+
+                    Text {
+                        id: tVal
+
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 62
+                        horizontalAlignment: Text.AlignRight
+                        text: Parse.fmtMinutes(timerRow.modelData.minutes)
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 11
+                        color: Colors.textMain
+                    }
+
+                }
+
+            }
+
+        }
+
+        Text {
+            visible: statsView.timeMode && !statsView.store.timewOk
+            width: col.width
+            text: "timew was not found, so there is no time to show."
+            font.family: "JetBrainsMono Nerd Font"
+            font.pixelSize: 11
+            color: Colors.warn
+        }
+
+        Text {
+            visible: statsView.agg.total === 0 && !(statsView.timeMode && !statsView.store.timewOk)
+            width: col.width
+            text: statsView.timeMode ? "Nothing tracked in this range." : "Nothing completed in this range."
             font.family: "JetBrainsMono Nerd Font"
             font.pixelSize: 11
             color: Colors.textFaint
