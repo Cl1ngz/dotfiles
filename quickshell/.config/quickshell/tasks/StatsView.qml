@@ -21,6 +21,9 @@ Item {
     id: statsView
 
     required property var store
+    // The tracks.md Store, so a timer that belongs to a track is named
+    // after it in the timers list.
+    property var tracks: null
     // week, month, quarter, year, 3 years, all
     property int range: 1
     readonly property var rangeNames: ["week", "month", "quarter", "year", "3 years", "all"]
@@ -185,7 +188,8 @@ Item {
     }
 
     function taskForTimer(name) {
-        return store.tasks.find((t) => {
+        const all = tracks ? store.tasks.concat(tracks.tasks) : store.tasks;
+        return all.find((t) => {
             return t.timer === name;
         }) ?? null;
     }

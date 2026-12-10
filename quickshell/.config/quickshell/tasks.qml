@@ -49,7 +49,12 @@ PanelWindow {
     property string editingRaw: ""
     property string confirmRaw: ""
     property int tab: 0 // 0 tasks, 1 stats, 2 settings
-    readonly property var tabNames: ["TASKS", "STATS", "SETTINGS"]
+    readonly property var tabNames: ["TASKS", "TRACKS", "STATS", "SETTINGS"]
+    // By name, so adding a tab never means hunting for bare numbers.
+    readonly property int tTasks: 0
+    readonly property int tTracks: 1
+    readonly property int tStats: 2
+    readonly property int tSettings: 3
     property var folded: ({
         "open": false,
         "done": false,
@@ -96,12 +101,11 @@ PanelWindow {
     // t on a task starts timewarrior under the task's ~name (asked for
     // the first time) and its @category; t again stops it.
     property double nowMs: Date.now()
-    // The task whose timer name is being asked for.
-    property string timerAskRaw: ""
-    property string timerAskError: ""
-    readonly property var timerAskTask: timerAskRaw === "" ? null : (taskStore.tasks.find((t) => {
-        return t.raw === timerAskRaw;
-    }) ?? null)
+    // A one-line question in the middle of the card: the timer's name,
+    // a value to log, a goal. { title, initial, placeholder,
+    // hint(text) -> string, submit(text) -> "" or an error to show }
+    property var askSpec: null
+    property string askError: ""
     readonly property string activeClock: taskStore.active === null ? "" : Parse.fmtClock(nowMs - taskStore.active.start)
     readonly property double todayMinutes: {
         const e = taskStore.timeStats.byDate[Parse.isoDate(new Date(nowMs))];
@@ -128,8 +132,8 @@ PanelWindow {
         if (pickerKey !== "")
             return "type to filter · ↑ ↓  ctrl+n ctrl+p  move · enter pick · esc close";
 
-        if (timerAskRaw !== "")
-            return "enter start the timer · esc cancel · saved on the task as ~name, used as the timew tag";
+        if (askSpec !== null)
+            return "enter ok · esc cancel";
 
         if (confirmRaw !== "")
             return normalMode ? "delete “" + confirmLabel + "”?   y  yes · any other key  no" : "click “sure?” to delete · esc keeps it";
@@ -144,12 +148,15 @@ PanelWindow {
             return editSuggest.length > 0 ? "tab →  @" + editSuggest.join("   @") : "enter save · @category !1 inline · esc cancel";
 
         if (!normalMode)
-            return tab === 2 ? "tab / shift+tab  next field · ctrl+s save · esc normal mode" : "esc normal mode";
+            return tab === tSettings ? "tab / shift+tab  next field · ctrl+s save · esc normal mode" : "esc normal mode";
 
-        if (tab === 1)
+        if (tab === tTracks)
+            return tracksView.hint;
+
+        if (tab === tStats)
             return "h l  range · t  done / time · j k  scroll · gt gT  tabs · q quit · ?  help";
 
-        if (tab === 2)
+        if (tab === tSettings)
             return "tab or i  into the fields · ctrl+s save · j k  scroll · gt gT  tabs · ?  help";
 
         return "j k move · space done · t track · e edit · c cancel · dd delete · @ cat · 1-9 imp · / search · a add · ? help";
@@ -392,8 +399,12 @@ PanelWindow {
             showHelp = false;
             return ;
         }
-        if (timerAskRaw !== "") {
-            cancelTimerAsk();
+        if (askSpec !== null) {
+            cancelAsk();
+            return ;
+        }
+        if (tracksView.confirmRaw !== "") {
+            tracksView.confirmRaw = "";
             return ;
         }
         if (pickerKey !== "") {
@@ -523,8 +534,8 @@ PanelWindow {
     }
 
     function focusAdd() {
-        if (tab !== 0)
-            setTab(0);
+        if (tab > tTracks)
+            setTab(tTasks);
 
         Qt.callLater(() => {
             return addText.focusInput();
@@ -604,68 +615,96 @@ PanelWindow {
             "category": cat || null,
             "importance": (imp === null || imp === undefined || imp === "") ? null : parseInt(imp, 10),
             "timer": timer === undefined ? task.timer : timer,
+            "weekly": task.weekly,
+            "goal": task.goal,
+            "unit": task.unit,
             "doneDate": task.doneDate
         });
     }
 
     // ---- timers -------------------------------------------------------------
 
-    function toggleTimer(task) {
+    function ask(spec) {
+        closePicker();
+        askError = "";
+        askField.text = spec.initial ?? "";
+        askSpec = spec;
+        Qt.callLater(() => {
+            askField.focusInput();
+            askField.selectAll();
+        });
+    }
+
+    function submitAsk() {
+        if (askSpec === null)
+            return ;
+
+        const err = askSpec.submit(askField.text);
+        if (err) {
+            askError = err;
+            return ;
+        }
+        askSpec = null;
+        askError = "";
+        toNormal();
+    }
+
+    function cancelAsk() {
+        askSpec = null;
+        askError = "";
+        toNormal();
+    }
+
+    // t on a task or a track. `store` is the file it lives in; time
+    // always goes through taskStore, which owns timewarrior.
+    function toggleTimer(item, store) {
+        const st = store ?? taskStore;
         if (!taskStore.timewOk) {
             taskStore.timewError = "timew is not installed (or not on PATH for Hyprland)";
             return ;
         }
-        if (task.timer) {
-            if (taskStore.isRunning(task.timer))
+        if (item.timer) {
+            if (taskStore.isRunning(item.timer))
                 taskStore.stopTimer();
             else
-                taskStore.startTimer(task.timer, task.category);
+                taskStore.startTimer(item.timer, item.category);
             return ;
         }
         // First time: ask for a name, starting from one made of the text.
-        closePicker();
-        timerAskError = "";
-        timerField.text = Parse.timerSuggest(task.text);
-        timerAskRaw = task.raw;
-        Qt.callLater(() => {
-            timerField.focusInput();
-            timerField.selectAll();
-        });
-    }
+        // Short, because it is also what you would type in a terminal.
+        ask({
+            "title": "Timer for “" + item.text + "”",
+            "initial": Parse.timerSuggest(item.text),
+            "placeholder": "timer name",
+            "hint": (text) => {
+                return "timew start " + Parse.cleanTimer(text) + (item.category ? " @" + item.category : "") + "   — saved on the line as ~" + Parse.cleanTimer(text);
+            },
+            "submit": (text) => {
+                const name = Parse.cleanTimer(text);
+                if (name === "")
+                    return "it needs a name";
 
-    function confirmTimer() {
-        const task = timerAskTask;
-        if (task === null) {
-            cancelTimerAsk();
-            return ;
-        }
-        const name = Parse.cleanTimer(timerField.text);
-        if (name === "") {
-            timerAskError = "it needs a name";
-            return ;
-        }
-        // One name, one task: two tasks under the same tag would share
-        // every minute and neither total would mean anything.
-        const other = taskStore.tasks.find((t) => {
-            return t.timer === name && t.raw !== task.raw;
-        });
-        if (other) {
-            timerAskError = "~" + name + " already belongs to “" + other.text + "”";
-            return ;
-        }
-        taskStore.edit(task.raw, {
-            "timer": name
-        });
-        pendingSelRaw = predictRaw(task, task.text, task.category, task.importance, name);
-        taskStore.startTimer(name, task.category);
-        timerAskRaw = "";
-        toNormal();
-    }
+                // One name, one item: two under the same tag would share
+                // every minute and neither total would mean anything.
+                const other = taskStore.tasks.concat(trackStore.tasks).find((t) => {
+                    return t.timer === name && t.raw !== item.raw;
+                });
+                if (other)
+                    return "~" + name + " already belongs to “" + other.text + "”";
 
-    function cancelTimerAsk() {
-        timerAskRaw = "";
-        timerAskError = "";
-        toNormal();
+                st.edit(item.raw, {
+                    "timer": name
+                });
+                if (st === taskStore)
+                    root.pendingSelRaw = root.predictRaw(item, item.text, item.category, item.importance, name);
+                else
+                    tracksView.pendingSelRaw = tracksView.predict(item, {
+                    "timer": name
+                });
+                taskStore.startTimer(name, item.category);
+                return "";
+            }
+        });
     }
 
     // Ticking, cancelling or deleting the task you are timing stops it.
@@ -680,7 +719,20 @@ PanelWindow {
 
     function addFromField(andQuit) {
         const raw = addText.text.trim();
-        if (raw !== "") {
+        if (raw !== "" && tab === tTracks) {
+            const p = parseInline(raw);
+            if (p.text !== "") {
+                trackStore.add({
+                    "text": p.text,
+                    "category": p.category ?? addPick.cat,
+                    "timer": p.timer,
+                    "weekly": p.weekly,
+                    "goal": p.goal,
+                    "unit": p.unit
+                });
+                addText.text = "";
+            }
+        } else if (raw !== "") {
             const p = parseInline(raw);
             if (p.text !== "") {
                 taskStore.add({
@@ -768,23 +820,23 @@ PanelWindow {
             return ;
         }
         if (prev === "g" && t === "t") {
-            setTab((tab + 1) % 3);
+            setTab((tab + 1) % tabNames.length);
             return ;
         }
         if (prev === "g" && t === "T") {
-            setTab((tab + 2) % 3);
+            setTab((tab + tabNames.length - 1) % tabNames.length);
             return ;
         }
         if (k === Qt.Key_Backtab) {
             if (ctrl)
-                setTab((tab + 2) % 3);
+                setTab((tab + tabNames.length - 1) % tabNames.length);
             else
                 focusField(false);
             return ;
         }
         if (k === Qt.Key_Tab) {
             if (ctrl)
-                setTab((tab + 1) % 3);
+                setTab((tab + 1) % tabNames.length);
             else
                 focusField(true);
             return ;
@@ -797,7 +849,7 @@ PanelWindow {
             showHelp = true;
             return ;
         }
-        const handled = tab === 0 ? tasksKey(t, k, ctrl, prev) : otherKey(t, k, ctrl, prev);
+        const handled = tab === tTasks ? tasksKey(t, k, ctrl, prev) : tab === tTracks ? tracksView.key(t, k, ctrl, prev) : otherKey(t, k, ctrl, prev);
         if (!handled)
             e.accepted = false;
 
@@ -980,19 +1032,19 @@ PanelWindow {
             pending = "g";
             return true;
         }
-        if (tab === 1 && (t === "h" || k === Qt.Key_Left)) {
+        if (tab === tStats && (t === "h" || k === Qt.Key_Left)) {
             statsView.range = Math.max(0, statsView.range - 1);
             return true;
         }
-        if (tab === 1 && t === "t") {
+        if (tab === tStats && t === "t") {
             statsView.timeMode = !statsView.timeMode;
             return true;
         }
-        if (tab === 1 && (t === "l" || k === Qt.Key_Right)) {
+        if (tab === tStats && (t === "l" || k === Qt.Key_Right)) {
             statsView.range = Math.min(statsView.rangeNames.length - 1, statsView.range + 1);
             return true;
         }
-        if (tab === 2 && (t === "i" || t === "a" || k === Qt.Key_Return || k === Qt.Key_Enter)) {
+        if (tab === tSettings && (t === "i" || t === "a" || k === Qt.Key_Return || k === Qt.Key_Enter)) {
             focusField(true);
             return true;
         }
@@ -1056,7 +1108,7 @@ PanelWindow {
 
     }
     onSelIndexChanged: Qt.callLater(() => {
-        if (root.selIndex >= 0 && root.tab === 0)
+        if (root.selIndex >= 0 && root.tab === root.tTasks)
             list.positionViewAtIndex(root.selIndex, ListView.Contain);
 
     })
@@ -1101,6 +1153,16 @@ PanelWindow {
     // undefined and collapses to zero height with no error anywhere.
     Store {
         id: taskStore
+    }
+
+    // tracks.md: same format, same safe writes. timewarrior stays with
+    // taskStore, so this one never exports or polls it.
+    Store {
+        id: trackStore
+
+        fileName: "tracks.md"
+        title: "Tracks"
+        withTimew: false
     }
 
     Timer {
@@ -1165,7 +1227,7 @@ PanelWindow {
     Shortcut {
         sequences: ["Ctrl+S"]
         context: Qt.ApplicationShortcut
-        enabled: root.tab === 2
+        enabled: root.tab === root.tSettings
         onActivated: {
             if (settingsView.dirty)
                 settingsView.save();
@@ -1484,7 +1546,7 @@ PanelWindow {
             }
 
             Item {
-                visible: root.tab === 0
+                visible: root.tab <= root.tTracks
                 width: parent.width
                 height: 28
 
@@ -1497,7 +1559,7 @@ PanelWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     height: 28
                     fontSize: 11
-                    placeholder: "search tasks…"
+                    placeholder: root.tab === root.tTracks ? "search tracks…" : "search tasks…"
                     text: root.searchText
                     onEdited: root.searchText = text
                     // Enter or Down: to the results, cursor on the first.
@@ -1544,7 +1606,7 @@ PanelWindow {
             }
 
             Rectangle {
-                visible: root.tab === 0
+                visible: root.tab <= root.tTracks
                 width: parent.width
                 height: 1
                 color: Colors.outline
@@ -1558,7 +1620,7 @@ PanelWindow {
 
             id: list
 
-            visible: root.tab === 0
+            visible: root.tab === root.tTasks
             anchors.top: headerCol.bottom
             anchors.topMargin: 6
             anchors.bottom: footer.top
@@ -1610,7 +1672,7 @@ PanelWindow {
                 readonly property bool editing: isTask && root.editingRaw === task.raw
                 readonly property bool confirming: isTask && root.confirmRaw === task.raw
                 readonly property bool vanishing: isTask && root.vanishingRaw === task.raw
-                readonly property bool selected: root.normalMode && root.tab === 0 && index === root.selIndex
+                readonly property bool selected: root.normalMode && root.tab === root.tTasks && index === root.selIndex
                 // Editor state lives on the delegate, seeded each time
                 // the editor opens, so reopening after a cancelled edit
                 // does not resurrect stale pickers.
@@ -2161,9 +2223,29 @@ PanelWindow {
         }
 
         // Thin scroll indicator: with 27 tasks there was no sign the
+        TracksView {
+            id: tracksView
+
+            visible: root.tab === root.tTracks
+            anchors.top: headerCol.bottom
+            anchors.topMargin: 6
+            anchors.bottom: footer.top
+            anchors.bottomMargin: 8
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: card.pad
+            anchors.rightMargin: card.pad
+            store: trackStore
+            time: taskStore
+            host: root
+            searchText: root.searchText
+            filterCat: root.filterCat
+            showCursor: root.normalMode && root.tab === root.tTracks
+        }
+
         // list continued past the fold.
         Rectangle {
-            visible: root.tab === 0 && list.contentHeight > list.height
+            visible: root.tab === root.tTasks && list.contentHeight > list.height
             width: 3
             radius: 2
             color: Qt.alpha(Colors.textFaint, 0.45)
@@ -2173,7 +2255,7 @@ PanelWindow {
         }
 
         Text {
-            visible: root.tab === 0 && taskStore.loaded && root.rows.length === 0
+            visible: root.tab === root.tTasks && taskStore.loaded && root.rows.length === 0
             anchors.top: headerCol.bottom
             anchors.topMargin: 14
             anchors.left: parent.left
@@ -2210,7 +2292,7 @@ PanelWindow {
         Column {
             id: footer
 
-            visible: root.tab === 0
+            visible: root.tab <= root.tTracks
             anchors.bottom: hintBar.top
             anchors.bottomMargin: 8
             anchors.left: parent.left
@@ -2237,7 +2319,7 @@ PanelWindow {
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     height: 30
-                    placeholder: "new task…  (@category !1 work inline)"
+                    placeholder: root.tab === root.tTracks ? "new track…  (@category 3h/w goal:100wpm work inline)" : "new task…  (@category !1 work inline)"
                     Component.onCompleted: focusInput()
                     captureTab: root.addSuggest.length > 0
                     onTabPressed: text = root.completeTag(text, root.addSuggest)
@@ -2282,6 +2364,7 @@ PanelWindow {
                 }
 
                 Row {
+                    visible: root.tab === root.tTasks
                     anchors.left: addCatBtn.right
                     anchors.leftMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
@@ -2316,7 +2399,7 @@ PanelWindow {
         Flickable {
             id: altBodyFlick
 
-            visible: root.tab !== 0
+            visible: root.tab >= root.tStats
             anchors.top: headerCol.bottom
             anchors.topMargin: 10
             anchors.bottom: hintBar.top
@@ -2333,12 +2416,12 @@ PanelWindow {
                 id: altBody
 
                 width: altBodyFlick.width
-                implicitHeight: root.tab === 2 ? settingsView.implicitHeight : root.tab === 1 ? statsView.implicitHeight : 0
+                implicitHeight: root.tab === root.tSettings ? settingsView.implicitHeight : root.tab === root.tStats ? statsView.implicitHeight : 0
 
                 SettingsView {
                     id: settingsView
 
-                    visible: root.tab === 2
+                    visible: root.tab === root.tSettings
                     width: parent.width
                     store: taskStore
                 }
@@ -2346,9 +2429,10 @@ PanelWindow {
                 StatsView {
                     id: statsView
 
-                    visible: root.tab === 1
+                    visible: root.tab === root.tStats
                     width: parent.width
                     store: taskStore
+                    tracks: trackStore
                 }
 
             }
@@ -2545,15 +2629,14 @@ PanelWindow {
 
         }
 
-        // First t on a task: what to call its timer. Short, because it is
-        // also what you would type in a terminal (timew start tasker).
+        // The one-line question (timer name, a value to log, a goal).
         Rectangle {
-            id: timerAsk
+            id: askBox
 
-            visible: root.timerAskRaw !== ""
+            visible: root.askSpec !== null
             z: 190
             anchors.centerIn: parent
-            width: 440
+            width: 460
             height: askCol.implicitHeight + 28
             radius: 12
             color: Colors.mantle
@@ -2575,7 +2658,7 @@ PanelWindow {
 
                 Text {
                     width: parent.width
-                    text: "Timer for “" + (root.timerAskTask ? root.timerAskTask.text : "") + "”"
+                    text: root.askSpec ? root.askSpec.title : ""
                     elide: Text.ElideRight
                     font.family: "JetBrainsMono Nerd Font"
                     font.pixelSize: 12
@@ -2584,21 +2667,21 @@ PanelWindow {
                 }
 
                 Field {
-                    id: timerField
+                    id: askField
 
                     width: parent.width
-                    placeholder: "timer name"
-                    onSubmitted: root.confirmTimer()
-                    onEdited: root.timerAskError = ""
+                    placeholder: root.askSpec ? (root.askSpec.placeholder ?? "") : ""
+                    onSubmitted: root.submitAsk()
+                    onEdited: root.askError = ""
                 }
 
                 Text {
                     width: parent.width
-                    text: root.timerAskError !== "" ? root.timerAskError : "timew start " + Parse.cleanTimer(timerField.text) + (root.timerAskTask && root.timerAskTask.category ? " @" + root.timerAskTask.category : "")
+                    text: root.askError !== "" ? root.askError : (root.askSpec && root.askSpec.hint ? root.askSpec.hint(askField.text) : "")
                     wrapMode: Text.WordWrap
                     font.family: "JetBrainsMono Nerd Font"
                     font.pixelSize: 10
-                    color: root.timerAskError !== "" ? Colors.danger : Colors.textFaint
+                    color: root.askError !== "" ? Colors.danger : Colors.textFaint
                 }
 
             }
@@ -2611,6 +2694,7 @@ PanelWindow {
 
             readonly property var normalKeys: [["j k  ↓ ↑", "move"], ["gg  G", "top / bottom"], ["ctrl+d  ctrl+u", "half a page"], ["space  x", "done · undo · restore"], ["t", "start / stop its timer"], ["T", "stop whatever is running"], ["e  enter", "edit the text"], ["c", "cancel · restore"], ["dd  then y", "delete"], ["@", "category"], ["1-9  0", "importance · none"], ["/", "search"], ["f  F", "category filter · clear filters"], ["a  o", "new task"], ["space on a header", "fold / unfold"], ["za", "fold this section"], ["gt  gT", "next / previous tab"], ["h l", "stats range"], ["t on stats", "done ↔ time"], ["tab  shift+tab", "into the fields"], ["q  esc", "close"]]
             readonly property var insertKeys: [["enter", "add · save"], ["ctrl+enter", "add and close"], ["@name  !N  ~name", "category, importance, timer"], ["tab", "complete @category"], ["ctrl+w  ctrl+u", "delete word · line"], ["ctrl+s", "save settings"], ["esc", "back to NORMAL"]]
+            readonly property var trackKeys: [["t", "start / stop its timer"], ["n", "log a value (wpm…)"], ["w", "weekly time goal"], ["N", "number goal (100wpm)"], ["space", "finished · back"], ["e", "edit"], ["dd  then y", "delete with its logs"]]
             readonly property var pickerKeys: [["type", "filter"], ["↑ ↓  ctrl+n ctrl+p", "move"], ["enter", "pick"], ["esc", "close"]]
 
             visible: root.showHelp
@@ -2665,6 +2749,23 @@ PanelWindow {
 
                     Repeater {
                         model: helpPanel.insertKeys
+
+                        HelpRow {
+                        }
+
+                    }
+
+                    Item {
+                        width: 1
+                        height: 8
+                    }
+
+                    HelpTitle {
+                        text: "TRACKS"
+                    }
+
+                    Repeater {
+                        model: helpPanel.trackKeys
 
                         HelpRow {
                         }

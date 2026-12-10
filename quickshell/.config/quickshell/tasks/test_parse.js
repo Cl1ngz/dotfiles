@@ -847,6 +847,73 @@ eq("timer totals", Math.round(tot.tasker), 150);
 eq("fmt minutes", [P.fmtMinutes(45), P.fmtMinutes(125), P.fmtMinutes(120)].join(","), "45m,2h 05m,2h");
 eq("fmt clock", P.fmtClock(102 * 60000), "1:42");
 
+// --- tracks: weekly goal, number goal, logs ------------------------------
+
+const TRACKS = `# Tracks
+
+- [ ] typing @job ~typing 3h/w goal:100wpm
+\t- 2026-12-09 72 felt slow
+\t- 2026-12-02 68
+\tjust a note
+- [ ] tryhackme ~thm
+- [ ] reading 90m/w
+`;
+const tr = P.readTasks(TRACKS, cfg);
+eq("weekly goal in minutes", tr[0].weekly, 180);
+eq("number goal", tr[0].goal, 100);
+eq("goal unit", tr[0].unit, "wpm");
+eq("tokens out of the text", tr[0].text, "typing");
+eq("logs read and sorted by date", JSON.stringify(tr[0].logs.map((l) => [l.date, l.value, l.note])),
+   JSON.stringify([["2026-12-02", 68, ""], ["2026-12-09", 72, "felt slow"]]));
+eq("no goals is null", [tr[1].weekly, tr[1].goal, tr[1].logs.length].join(","), ",,0");
+eq("minutes weekly", tr[2].weekly, 90);
+
+// Round trip: an edit elsewhere leaves the track, its logs and the note.
+r = P.editTask(TRACKS, "- [ ] tryhackme ~thm", { text: "tryhackme rooms" }, cfg);
+ok("track line untouched", r.text.indexOf("- [ ] typing @job ~typing 3h/w goal:100wpm\n\t- 2026-12-09 72 felt slow\n\t- 2026-12-02 68\n\tjust a note") !== -1, r.text);
+// Editing the track keeps its logs (children are never rewritten).
+r = P.editTask(TRACKS, "- [ ] typing @job ~typing 3h/w goal:100wpm", { weekly: 120 }, cfg);
+ok("weekly changed, canonical form", r.text.indexOf("- [ ] typing @job ~typing 2h/w goal:100wpm\n\t- 2026-12-09 72") !== -1, r.text);
+r = P.editTask(TRACKS, "- [ ] typing @job ~typing 3h/w goal:100wpm", { weekly: null, goal: null }, cfg);
+ok("goals cleared", r.text.indexOf("- [ ] typing @job ~typing\n\t- 2026-12-09") !== -1, r.text);
+r = P.editTask(TRACKS, "- [ ] tryhackme ~thm", { goal: 50, unit: "rooms" }, cfg);
+ok("goal set with unit", r.text.indexOf("- [ ] tryhackme ~thm goal:50rooms") !== -1, r.text);
+
+// Logging appends under the item, matching the indentation in use.
+r = P.addLog(TRACKS, "- [ ] typing @job ~typing 3h/w goal:100wpm", cfg, "2026-12-10", 75, "better");
+ok("log appended after the existing children", r.text.indexOf("\tjust a note\n\t- 2026-12-10 75 better\n- [ ] tryhackme") !== -1, r.text);
+eq("new log parsed back", P.readTasks(r.text, cfg)[0].logs.slice(-1)[0].value, 75);
+r = P.addLog(TRACKS, "- [ ] tryhackme ~thm", cfg, "2026-12-10", 3, "");
+ok("first log gets a tab indent", r.text.indexOf("- [ ] tryhackme ~thm\n\t- 2026-12-10 3\n- [ ] reading") !== -1, r.text);
+r = P.addLog("- [ ] a\n  - [ ] sub\n", "- [ ] a", cfg, "2026-12-10", 1.5, "");
+ok("follows two-space indent", r.text === "- [ ] a\n  - [ ] sub\n  - 2026-12-10 1.5\n", JSON.stringify(r.text));
+eq("stale line refused", P.addLog(TRACKS, "- [ ] gone", cfg, "2026-12-10", 1, "").ok, false);
+// Ticking a track moves it with its logs.
+r = P.tick(TRACKS, "- [ ] typing @job ~typing 3h/w goal:100wpm", cfg, "2026-12-10");
+ok("done track keeps its logs", r.text.indexOf("- [x] typing @job ~typing 3h/w goal:100wpm ✅ 2026-12-10\n\t- 2026-12-09 72 felt slow") !== -1, r.text);
+// A sub-checkbox is not a log.
+eq("checkbox child is not a log", P.readTasks("- [ ] a\n  - [ ] 2026-12-10 5\n", cfg)[0].logs.length, 0);
+
+eq("duration h", P.parseDuration("3h"), 180);
+eq("duration m", P.parseDuration("90m"), 90);
+eq("duration bare = hours", P.parseDuration("1.5"), 90);
+eq("duration with /w", P.parseDuration("2h/w"), 120);
+eq("duration empty", P.parseDuration(""), null);
+ok("duration junk", isNaN(P.parseDuration("lots")));
+eq("goal parse", JSON.stringify(P.parseGoal("100 wpm")), JSON.stringify({ goal: 100, unit: "wpm" }));
+eq("goal parse no unit", JSON.stringify(P.parseGoal("50")), JSON.stringify({ goal: 50, unit: null }));
+eq("goal empty", P.parseGoal(""), null);
+eq("goal junk", P.parseGoal("fast"), undefined);
+eq("log input", JSON.stringify(P.parseLogInput("72 felt slow")), JSON.stringify({ value: 72, note: "felt slow" }));
+eq("log input junk", P.parseLogInput("abc"), null);
+
+// minutes per timer and per week, from the time stats above
+eq("minutesFor", Math.round(P.minutesFor(ts, "tasker", "2026-12-08", "2026-12-09")), 150);
+const wh = P.weeklyHistory(ts, "tasker", 2, new Date(2026, 11, 9, 20, 0));
+eq("weekly history length", wh.length, 2);
+eq("this week's minutes", Math.round(wh[1].minutes), 150);
+eq("week label is its monday", wh[1].label, "7/12");
+
 // --- report -----------------------------------------------------------
 
 console.log("\n" + pass + " passed, " + fail + " failed");

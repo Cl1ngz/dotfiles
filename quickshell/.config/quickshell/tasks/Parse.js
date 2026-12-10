@@ -9,6 +9,9 @@
 // @name  category, matched against config.md
 // !N     importance, matched against config.md
 // ~name  timewarrior timer: the tag this task is tracked under
+// 3h/w   weekly time goal (tracks)
+// goal:100wpm   a number to reach (tracks); values are logged as
+//        indented lines under the item: "\t- 2026-12-09 72 note"
 // \u2705     completion date (the Tasks plugin's marker, written by us)
 //
 // A category is "@name" rather than "#name" on purpose: see CAT_RE.
@@ -68,6 +71,17 @@ var CAT_RE = /(^|[ \t])@([^\s@]+)/g;
 // no name right after the first) is never read as one.
 var TIMER_RE = /(^|[ \t])~([^\s~]+)(?=[ \t]|$)/;
 
+// Weekly time goal: "3h/w", "90m/w", "1.5h/w".
+var WEEKLY_RE = /(^|[ \t])(\d+(?:\.\d+)?)(h|m)\/w(?=[ \t]|$)/i;
+
+// A number to reach, with an optional unit: "goal:100wpm", "goal:50".
+var GOAL_RE = /(^|[ \t])goal:(-?\d+(?:\.\d+)?)([^\s\d.][^\s]*)?(?=[ \t]|$)/i;
+
+// A logged value, as an indented line under its item:
+//   "\t- 2026-12-09 72 felt slow"
+// A sub-checkbox ("- [ ] ...") never matches: "[" is not a date.
+var LOG_RE = /^[ \t]+[-*][ \t]+(\d{4}-\d{2}-\d{2})[ \t]+(-?\d+(?:\.\d+)?)(?:[ \t]+(.*))?$/;
+
 // Used only by the one-off migration below, never by normal parsing.
 var LEGACY_PREFIX = "#";
 
@@ -121,6 +135,9 @@ function splitBody(body, categoryNames) {
     var importance = null;
     var category = null;
     var timer = null;
+    var weekly = null;
+    var goal = null;
+    var unit = null;
 
     var m = DATE_RE.exec(rest);
     if (m) {
@@ -137,6 +154,19 @@ function splitBody(body, categoryNames) {
     m = TIMER_RE.exec(rest);
     if (m) {
         timer = m[2];
+        rest = rest.slice(0, m.index) + m[1] + rest.slice(m.index + m[0].length);
+    }
+
+    m = WEEKLY_RE.exec(rest);
+    if (m) {
+        weekly = Math.round(parseFloat(m[2]) * (m[3].toLowerCase() === "h" ? 60 : 1));
+        rest = rest.slice(0, m.index) + m[1] + rest.slice(m.index + m[0].length);
+    }
+
+    m = GOAL_RE.exec(rest);
+    if (m) {
+        goal = parseFloat(m[2]);
+        unit = m[3] || null;
         rest = rest.slice(0, m.index) + m[1] + rest.slice(m.index + m[0].length);
     }
 
@@ -160,12 +190,19 @@ function splitBody(body, categoryNames) {
         category: category,
         importance: importance,
         timer: timer,
+        weekly: weekly,
+        goal: goal,
+        unit: unit,
         doneDate: doneDate
     };
 }
 
+function fmtNum(v) { return "" + (Math.round(v * 100) / 100); }
+
+function fmtWeekly(min) { return min % 60 === 0 ? (min / 60) + "h/w" : min + "m/w"; }
+
 // The one place a task line is written. Token order is fixed here:
-// text, @category, !N, ~timer, done date.
+// text, @category, !N, ~timer, weekly goal, goal:N, done date.
 function renderTask(t) {
     var s = t.indent + t.bullet + " [" + t.mark + "]";
     var body = t.text;
@@ -173,6 +210,9 @@ function renderTask(t) {
     if (t.importance !== null && t.importance !== undefined)
         body += (body ? " " : "") + "!" + t.importance;
     if (t.timer) body += (body ? " " : "") + "~" + t.timer;
+    if (t.weekly) body += (body ? " " : "") + fmtWeekly(t.weekly);
+    if (t.goal !== null && t.goal !== undefined)
+        body += (body ? " " : "") + "goal:" + fmtNum(t.goal) + (t.unit || "");
     if (t.doneDate) body += (body ? " " : "") + DONE_MARK + " " + t.doneDate;
     return body === "" ? s : s + " " + body;
 }
@@ -230,6 +270,10 @@ function parseDoc(text, categoryNames) {
                 category: parts.category,
                 importance: parts.importance,
                 timer: parts.timer,
+                weekly: parts.weekly,
+                goal: parts.goal,
+                unit: parts.unit,
+                logs: [],
                 doneDate: parts.doneDate,
                 headingDate: curHeading,
                 inDone: inDone
@@ -239,7 +283,13 @@ function parseDoc(text, categoryNames) {
         }
 
         // Indented continuation (including indented sub-checkboxes).
-        if (cur !== null && /^[ \t]+\S/.test(line)) { cur.last = i; continue; }
+        // A dated number is a logged value; anything else rides along.
+        if (cur !== null && /^[ \t]+\S/.test(line)) {
+            var lg = LOG_RE.exec(line);
+            if (lg) cur.logs.push({ date: lg[1], value: parseFloat(lg[2]), note: (lg[3] || "").trim() });
+            cur.last = i;
+            continue;
+        }
 
         // A blank line inside an indented block keeps the block open;
         // anything else closes it.
@@ -285,6 +335,10 @@ function readTasks(text, cfg) {
             category: t.category,
             importance: t.importance,
             timer: t.timer,
+            weekly: t.weekly,
+            goal: t.goal,
+            unit: t.unit,
+            logs: sortedLogs(t.logs),
             doneDate: t.doneDate,
             effectiveDate: t.doneDate || (t.done ? t.headingDate : null),
             done: t.done,
@@ -325,6 +379,10 @@ function analyze(text, cfg) {
             category: t.category,
             importance: t.importance,
             timer: t.timer,
+            weekly: t.weekly,
+            goal: t.goal,
+            unit: t.unit,
+            logs: sortedLogs(t.logs),
             doneDate: t.doneDate,
             effectiveDate: eff,
             done: t.done,
@@ -540,6 +598,11 @@ function editTask(text, raw, fields, cfg) {
         t.importance = (fields.importance === null || fields.importance === "")
             ? null : parseInt(fields.importance, 10);
     if (fields.timer !== undefined) t.timer = fields.timer || null;
+    if (fields.weekly !== undefined) t.weekly = fields.weekly || null;
+    if (fields.goal !== undefined) {
+        t.goal = (fields.goal === null || fields.goal === "") ? null : +fields.goal;
+        t.unit = t.goal === null ? null : (fields.unit || null);
+    }
     doc.lines[t.line] = renderTask(t);
     return result(true, joinLines(doc));
 }
@@ -563,6 +626,9 @@ function addTask(text, fields, cfg) {
         importance: (fields.importance === null || fields.importance === undefined
                      || fields.importance === "") ? null : parseInt(fields.importance, 10),
         timer: fields.timer || null,
+        weekly: fields.weekly || null,
+        goal: (fields.goal === null || fields.goal === undefined || fields.goal === "") ? null : +fields.goal,
+        unit: fields.unit || null,
         doneDate: null
     });
     var at = openSectionEnd(doc);
@@ -1114,4 +1180,89 @@ function fmtClock(ms) {
     var m = Math.max(0, Math.floor(ms / 60000));
     var h = Math.floor(m / 60), r = m % 60;
     return h + ":" + (r < 10 ? "0" : "") + r;
+}
+
+// ---------------------------------------------------------------------
+// tracks: ongoing things with time, goals and logged values
+// ---------------------------------------------------------------------
+//
+// tracks.md has the same line format as tasks.md, so everything above
+// (tick, untick, edit, delete, stamping phone ticks) works on it as is.
+// What only tracks use: a weekly time goal, a number goal, and values
+// logged as indented lines under the track.
+
+function sortedLogs(logs) {
+    return (logs || []).slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+}
+
+// Append a logged value under an item. Same indentation as the lines
+// already under it; a tab otherwise, which is what Obsidian writes.
+function addLog(text, raw, cfg, date, value, note) {
+    var doc = parseDoc(text, catNames(cfg));
+    var t = findByRaw(doc, raw);
+    if (!t) return result(false, text, "that line is no longer in the file");
+    var indent = "\t";
+    if (t.last > t.line) {
+        var m = /^([ \t]+)/.exec(doc.lines[t.line + 1]);
+        if (m) indent = m[1];
+    }
+    var line = indent + "- " + date + " " + fmtNum(value) + (note ? " " + note.trim() : "");
+    doc.lines.splice(t.last + 1, 0, line);
+    return result(true, joinLines(doc));
+}
+
+// "3h", "90m", "1.5h", "2" (hours) -> minutes; "" -> null (no goal);
+// anything else -> NaN.
+function parseDuration(s) {
+    var x = (s || "").trim().toLowerCase().replace(/\/w$/, "");
+    if (x === "") return null;
+    var m = /^(\d+(?:\.\d+)?)\s*(h|m|min)?$/.exec(x);
+    if (!m) return NaN;
+    var v = parseFloat(m[1]) * (m[2] === "m" || m[2] === "min" ? 1 : 60);
+    return v > 0 ? Math.round(v) : NaN;
+}
+
+// "100wpm", "100 wpm", "100" -> { goal, unit }; "" -> null (no goal);
+// anything else -> undefined.
+function parseGoal(s) {
+    var x = (s || "").trim();
+    if (x === "") return null;
+    var m = /^(-?\d+(?:\.\d+)?)\s*([^\s\d.]\S*)?$/.exec(x);
+    if (!m) return undefined;
+    return { goal: parseFloat(m[1]), unit: m[2] || null };
+}
+
+// "72" or "72 felt slow" -> { value, note }; anything else -> null.
+function parseLogInput(s) {
+    var m = /^\s*(-?\d+(?:\.\d+)?)(?:\s+(.*?))?\s*$/.exec(s || "");
+    if (!m) return null;
+    return { value: parseFloat(m[1]), note: m[2] || "" };
+}
+
+// Minutes tracked under one timer name between two dates (inclusive).
+function minutesFor(stats, name, startIso, endIso) {
+    if (!name) return 0;
+    var sum = 0;
+    var end = parseIso(endIso);
+    for (var d = parseIso(startIso); d <= end; d = addDays(d, 1)) {
+        var e = stats.byDate[isoDate(d)];
+        if (!e || !e.tc) continue;
+        for (var k in e.tc)
+            if (k.slice(k.indexOf("\u0001") + 1) === name) sum += e.tc[k];
+    }
+    return sum;
+}
+
+// The last `weeks` Monday-to-Sunday weeks of one timer, oldest first.
+function weeklyHistory(stats, name, weeks, now) {
+    var start = startOfWeek(now || new Date());
+    var out = [];
+    for (var i = weeks - 1; i >= 0; i--) {
+        var ws = addDays(start, -7 * i);
+        out.push({
+            label: ws.getDate() + "/" + (ws.getMonth() + 1),
+            minutes: minutesFor(stats, name, isoDate(ws), isoDate(addDays(ws, 6)))
+        });
+    }
+    return out;
 }

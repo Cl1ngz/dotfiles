@@ -29,7 +29,14 @@ Item {
 
     // THE one place the vault path is configured.
     property string dir: "/home/cl1ngz/Documents/Notes/Main_Valut/Other/Tasker"
-    readonly property string tasksPath: dir + "/tasks.md"
+    // One Store per file: tasks.md, and a second one for tracks.md.
+    property string fileName: "tasks.md"
+    // Heading written when the file does not exist yet.
+    property string title: "Tasks"
+    // Only one Store talks to timewarrior (the tasks one); a second one
+    // would export, probe and poll the same database again.
+    property bool withTimew: true
+    readonly property string tasksPath: dir + "/" + fileName
     readonly property string configPath: dir + "/config.md"
     // Raw file contents, as last read from disk.
     property string tasksText: ""
@@ -289,6 +296,15 @@ Item {
         });
     }
 
+    function addLog(raw, date, value, note) {
+        run("log", {
+            "raw": raw,
+            "date": date,
+            "value": value,
+            "note": note
+        });
+    }
+
     function stamp() {
         run("stamp", {
         });
@@ -343,9 +359,13 @@ Item {
     // phone, where nothing writes a date at all.
     Component.onCompleted: {
         conflictScan.running = true;
-        timewProbe.running = true;
+        if (withTimew)
+            timewProbe.running = true;
+
         reload();
-        reloadTime();
+        if (withTimew)
+            reloadTime();
+
     }
     onRefreshed: {
         if (!loaded || busy)
@@ -487,7 +507,11 @@ Item {
                     r = Parse.deleteTask(fresh, rmw.args.raw, store.config);
                     break;
                 case "add":
-                    r = Parse.addTask(fresh, rmw.args.fields, store.config);
+                    // A file that does not exist yet starts with its heading.
+                    r = Parse.addTask(fresh.trim() === "" ? "# " + store.title + "\n\n" : fresh, rmw.args.fields, store.config);
+                    break;
+                case "log":
+                    r = Parse.addLog(fresh, rmw.args.raw, store.config, rmw.args.date, rmw.args.value, rmw.args.note);
                     break;
                 case "stamp":
                     r = Parse.stampUndated(fresh, store.config);
@@ -655,7 +679,7 @@ Item {
     Timer {
         interval: 60000
         repeat: true
-        running: store.timewOk
+        running: store.withTimew && store.timewOk
         onTriggered: store.reloadTime()
     }
 
