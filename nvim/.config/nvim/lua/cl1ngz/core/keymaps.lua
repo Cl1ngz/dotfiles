@@ -80,3 +80,12 @@ keymap.set("v", "<A-Down>", ":m '>+1<CR>gv=gv", { desc = "Move selection down", 
 keymap.set("n", "<leader>?", function()
   require("which-key").show({ global = false })
 end, { desc = "Buffer keymaps (which-key)" })
+
+-- ---------------------------------------------------------------
+-- Disable arrow keys (train hjkl)
+-- ---------------------------------------------------------------
+for _, mode in ipairs({ "n", "i", "v" }) do
+  for _, key in ipairs({ "<Up>", "<Down>", "<Left>", "<Right>" }) do
+    keymap.set(mode, key, "<Nop>")
+  end
+end
