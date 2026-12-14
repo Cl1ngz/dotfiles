@@ -50,6 +50,8 @@ image/x-portable-graymap=swayimg.desktop
 image/x-portable-bitmap=swayimg.desktop
 application/vnd.kde.kxmlguirc=nvim.desktop
 application/x-tiled-tsx=nvim.desktop
+video/mp4=vlc.desktop
+x-scheme-handler/claude-cli=claude-code-url-handler.desktop
 
 [Added Associations]
 x-scheme-handler/http=zen.desktop;
