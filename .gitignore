@@ -39,3 +39,7 @@ calibre/.config/calibre/**/*
 
 # Ignore the viewer's history/annotation folder specifically
 calibre/.config/calibre/viewer/annots/
+
+# installed tools that land in ~/.local/bin, not dotfiles
+scripts/.local/bin/claude
+scripts/.local/bin/whisper-ctranslate2
