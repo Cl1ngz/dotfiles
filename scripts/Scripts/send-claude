@@ -1,0 +1,6 @@
+#!/bin/bash
+P=".claude/projects/-home-cl1ngz-Documents-Notes-Main-Valut-Cybersecurity-Cybersec/"
+rsync -av "$HOME/$P" "$1:$P"
+
+# ~/Scripts/send-claude omen
+# ~/Scripts/send-claude asus

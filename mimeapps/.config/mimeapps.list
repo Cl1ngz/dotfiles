@@ -52,6 +52,7 @@ application/vnd.kde.kxmlguirc=nvim.desktop
 application/x-tiled-tsx=nvim.desktop
 video/mp4=vlc.desktop
 x-scheme-handler/claude-cli=claude-code-url-handler.desktop
+x-scheme-handler/net.thunderbird=userapp-Thunderbird-L14Q03.desktop
 
 [Added Associations]
 x-scheme-handler/http=zen.desktop;
@@ -96,3 +97,4 @@ video/vnd.avi=vlc.desktop;
 application/vnd.kde.kxmlguirc=nvim.desktop;
 application/x-tiled-tsx=nvim.desktop;
 audio/mpeg=vlc.desktop;
+x-scheme-handler/net.thunderbird=userapp-Thunderbird-L14Q03.desktop;

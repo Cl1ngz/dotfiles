@@ -55,3 +55,4 @@ tailscale
 xdg-terminal-exec
 timew
 mold
+uv
