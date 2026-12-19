@@ -13,6 +13,12 @@
 #   fixvid -H 720 clip.mp4          -> shrink to max 720 px tall
 #   fixvid -w 1280 -H 720 clip.mp4  -> fit inside 1280x720 (shape kept)
 #   fixvid -o ~/Videos/out *.mp4    -> put all results into another folder
+#   fixvid -j all.mp4 a.mp4 b.mp4   -> join (chain) videos into one file, in this order
+#   fixvid -s -j all.mp4 *.mp4      -> join + small file for chat
+#   fixvid -A meeting.opus lecture.mp4          -> add a separate audio file
+#   fixvid -A meeting.opus -d 2.5 lecture.mp4   -> ...starting 2.5 s later (-d -2.5 = earlier)
+#   fixvid -A music.mp3 -M clip.mp4             -> mix it with the clip's own sound
+#   fixvid -S subs.srt clip.mp4                 -> add subtitles (burned into the picture)
 #
 # Run "fixvid -h" for the full option list.
 
@@ -22,33 +28,50 @@
 # ============================================================================
 
 # --- Edit mode (default) -----------------------------------------------------
-FPS=60                 # output frame rate (constant). 60 = default, 30 for lectures/slides
-ENCODER="nvenc"        # "nvenc" = NVIDIA GPU (fast) | "cpu" = libx264 (smaller files, slower)
-QUALITY=19             # lower = better quality & bigger file. nvenc: 17-23 good, cpu (crf): 16-22 good
-MAX_WIDTH=0            # 0 = no limit. e.g. 1920 or 1280 = shrink if wider than that
-MAX_HEIGHT=0           # 0 = no limit. e.g. 1080 or 720 = shrink if taller than that
-SUFFIX="_fixed"        # added to the output file name
+FPS=60          # output frame rate (constant). 60 = default, 30 for lectures/slides
+ENCODER="nvenc" # "nvenc" = NVIDIA GPU (fast) | "cpu" = libx264 (smaller files, slower)
+QUALITY=19      # lower = better quality & bigger file. nvenc: 17-23 good, cpu (crf): 16-22 good
+MAX_WIDTH=0     # 0 = no limit. e.g. 1920 or 1280 = shrink if wider than that
+MAX_HEIGHT=0    # 0 = no limit. e.g. 1080 or 720 = shrink if taller than that
+SUFFIX="_fixed" # added to the output file name
 
 # --- Share mode (-s) ---------------------------------------------------------
-SHARE_FPS=15           # 10-15 is plenty for slides/code/terminal; use 30/60 for games or motion
-SHARE_ENCODER="cpu"    # cpu compresses better at small sizes
-SHARE_QUALITY=28       # higher = smaller file (cpu crf: 26-30 still readable)
-SHARE_MAX_WIDTH=1280   # shrink to this width if the recording is wider (0 = no limit)
-SHARE_MAX_HEIGHT=0     # shrink to this height if the recording is taller (0 = no limit)
+SHARE_FPS=15         # 10-15 is plenty for slides/code/terminal; use 30/60 for games or motion
+SHARE_ENCODER="cpu"  # cpu compresses better at small sizes
+SHARE_QUALITY=28     # higher = smaller file (cpu crf: 26-30 still readable)
+SHARE_MAX_WIDTH=1280 # shrink to this width if the recording is wider (0 = no limit)
+SHARE_MAX_HEIGHT=0   # shrink to this height if the recording is taller (0 = no limit)
 SHARE_SUFFIX="_share"
 SHARE_AUDIO_BITRATE="64k"
-SHARE_AUDIO_MONO=1     # 1 = mono audio (fine for speech, smaller), 0 = keep stereo
+SHARE_AUDIO_MONO=1 # 1 = mono audio (fine for speech, smaller), 0 = keep stereo
+
+# --- Join mode (-j) ----------------------------------------------------------
+JOIN_ENLARGE=1        # 1 = small clips are enlarged to fill the joined frame, 0 = keep size + black border
+JOIN_AUDIO_RATE=48000 # all clips get the same audio rate; clips without audio get silence
+
+# --- Extra audio file (-A) -----------------------------------------------------
+AUDIO_MODE="replace" # "replace" = use only the extra audio | "mix" = mix with the clip's own audio
+AUDIO_DELAY=0        # seconds; 2.5 = audio starts 2.5 s later, -2.5 = 2.5 s earlier
+MIX_CLIP_VOLUME=1.0  # mix mode: volume of the clip's own audio (1.0 = unchanged, 0.5 = half)
+MIX_EXTRA_VOLUME=1.0 # mix mode: volume of the extra audio file
+
+# --- Subtitles (-S file.srt) -----------------------------------------------------
+SUB_MODE="burn" # "burn" = drawn into the picture (works everywhere, also in chat previews)
+# "soft" = separate track you can turn on/off in the player
+SUB_FONT_SIZE=22                          # burn mode: text size
+SUB_STYLE="Outline=1,Shadow=0,MarginV=20" # burn mode: extra libass style options
 
 # --- Common ------------------------------------------------------------------
-ALIGN=8                # pad width/height up to a multiple of this (8 fixes 1918->1920 and keeps 1080; 2 = minimum)
-KEYFRAME_SEC=1         # one keyframe every N seconds -> fast seeking in Kdenlive
-NVENC_PRESET="p6"      # p1 (fastest) ... p7 (best quality)
-X264_PRESET="medium"   # ultrafast ... medium ... veryslow
-X264_TUNE=""           # "" = none | "stillimage" for slides | "animation" | "film"
+ALIGN=8              # pad width/height up to a multiple of this (8 fixes 1918->1920 and keeps 1080; 2 = minimum)
+KEYFRAME_SEC=1       # one keyframe every N seconds -> fast seeking in Kdenlive
+NVENC_PRESET="p5"    # p1 (fastest) ... p7 (best quality). p4 = good balance, p6 = a bit better but slower
+HWDEC="cuda"         # decode the input on the NVIDIA GPU too ("cuda") -> faster. "" = decode on CPU
+X264_PRESET="medium" # ultrafast ... medium ... veryslow
+X264_TUNE=""         # "" = none | "stillimage" for slides | "animation" | "film"
 AUDIO_BITRATE="160k"
-KEEP_AUDIO=1           # 0 = drop audio
-OUT_DIR=""             # "" = next to the original file
-OVERWRITE=0            # 0 = never overwrite existing output, 1 = overwrite
+KEEP_AUDIO=1 # 0 = drop audio
+OUT_DIR=""   # "" = next to the original file
+OVERWRITE=0  # 0 = never overwrite existing output, 1 = overwrite
 CONTAINER="mp4"
 
 # ============================================================================
@@ -56,7 +79,7 @@ CONTAINER="mp4"
 # ============================================================================
 
 usage() {
-cat << EOF
+  cat <<EOF
 fixvid - convert recordings to constant-frame-rate MP4 with player-safe size
 
 Usage: fixvid [options] file1 [file2 ...]
@@ -64,15 +87,23 @@ Usage: fixvid [options] file1 [file2 ...]
 Modes:
   (none)        edit mode  -> *${SUFFIX}.${CONTAINER}   (${FPS} fps, ${ENCODER}, quality ${QUALITY})
   -s            share mode -> *${SHARE_SUFFIX}.${CONTAINER}  (${SHARE_FPS} fps, ${SHARE_ENCODER}, max ${SHARE_MAX_WIDTH} px)
+  -j OUT        join mode  -> all input files chained into one file OUT, in the given order
+                (works with -s and every option below; clips may have different sizes/fps)
 
 Options (override the settings at the top of the script for this run):
   -r FPS        frame rate, e.g. 30 or 60
   -e ENC        encoder: nvenc | cpu
+  -p PRESET     encoder speed: nvenc p1..p7 (p1 fastest) | cpu ultrafast..veryslow
   -q N          quality (lower = better/bigger)
   -w PX         max width in pixels (0 = no limit)
   -H PX         max height in pixels (0 = no limit)
   -t TUNE       x264 tune: stillimage | animation | film (cpu only)
   -o DIR        output folder
+  -A FILE       add an extra audio file (e.g. meeting.opus)      [one input file only]
+  -d SEC        delay of the extra audio in seconds (negative = earlier)
+  -M            mix the extra audio with the clip's own audio (default: replace)
+  -S FILE       add subtitles from an .srt file                  [one input file only]
+  -m MODE       subtitle mode: burn | soft
   -a            drop audio
   -y            overwrite existing output files
   -h            show this help
@@ -81,35 +112,89 @@ EOF
 
 # --- read options ------------------------------------------------------------
 SHARE=0
-OPT_FPS="" OPT_ENC="" OPT_Q="" OPT_W="" OPT_H="" OPT_TUNE=""
-while getopts "sr:e:q:w:H:t:o:ayh" opt; do
+OPT_FPS="" OPT_ENC="" OPT_Q="" OPT_W="" OPT_H="" OPT_TUNE="" OPT_PRESET="" JOIN_OUT="" EXT_AUDIO="" SUB_FILE=""
+while getopts "sr:e:p:q:w:H:t:o:j:A:d:MS:m:ayh" opt; do
   case "$opt" in
-    s) SHARE=1 ;;
-    r) OPT_FPS="$OPTARG" ;;
-    e) OPT_ENC="$OPTARG" ;;
-    q) OPT_Q="$OPTARG" ;;
-    w) OPT_W="$OPTARG" ;;
-    H) OPT_H="$OPTARG" ;;
-    t) OPT_TUNE="$OPTARG" ;;
-    o) OUT_DIR="$OPTARG" ;;
-    a) KEEP_AUDIO=0 ;;
-    y) OVERWRITE=1 ;;
-    h) usage; exit 0 ;;
-    *) usage; exit 1 ;;
+  s) SHARE=1 ;;
+  r) OPT_FPS="$OPTARG" ;;
+  e) OPT_ENC="$OPTARG" ;;
+  p) OPT_PRESET="$OPTARG" ;;
+  q) OPT_Q="$OPTARG" ;;
+  w) OPT_W="$OPTARG" ;;
+  H) OPT_H="$OPTARG" ;;
+  t) OPT_TUNE="$OPTARG" ;;
+  o) OUT_DIR="$OPTARG" ;;
+  j) JOIN_OUT="$OPTARG" ;;
+  A) EXT_AUDIO="$OPTARG" ;;
+  d) AUDIO_DELAY="$OPTARG" ;;
+  M) AUDIO_MODE="mix" ;;
+  S) SUB_FILE="$OPTARG" ;;
+  m) SUB_MODE="$OPTARG" ;;
+  a) KEEP_AUDIO=0 ;;
+  y) OVERWRITE=1 ;;
+  h)
+    usage
+    exit 0
+    ;;
+  *)
+    usage
+    exit 1
+    ;;
   esac
 done
 shift $((OPTIND - 1))
 
-[ $# -eq 0 ] && { usage; exit 1; }
-command -v ffmpeg >/dev/null || { echo "ffmpeg not found (sudo pacman -S ffmpeg)"; exit 1; }
+[ $# -eq 0 ] && {
+  usage
+  exit 1
+}
+command -v ffmpeg >/dev/null || {
+  echo "ffmpeg not found (sudo pacman -S ffmpeg)"
+  exit 1
+}
+if [ -n "$EXT_AUDIO$SUB_FILE" ]; then
+  [ -n "$JOIN_OUT" ] && {
+    echo "-A/-S can't be used with -j. Join first, then run fixvid -A/-S on the joined file."
+    exit 1
+  }
+  [ $# -ne 1 ] && {
+    echo "-A/-S work with exactly one video file"
+    exit 1
+  }
+  [ -n "$EXT_AUDIO" ] && [ ! -f "$EXT_AUDIO" ] && {
+    echo "Audio file not found: $EXT_AUDIO"
+    exit 1
+  }
+  [ -n "$SUB_FILE" ] && [ ! -f "$SUB_FILE" ] && {
+    echo "Subtitle file not found: $SUB_FILE"
+    exit 1
+  }
+  case "$SUB_MODE" in burn | soft) ;; *)
+    echo "Subtitle mode must be burn or soft"
+    exit 1
+    ;;
+  esac
+fi
 
 # --- pick settings for the chosen mode, then apply command-line overrides ------
 if [ "$SHARE" = 1 ]; then
-  fps=$SHARE_FPS; enc=$SHARE_ENCODER; q=$SHARE_QUALITY; maxw=$SHARE_MAX_WIDTH; maxh=$SHARE_MAX_HEIGHT
-  suffix=$SHARE_SUFFIX; abr=$SHARE_AUDIO_BITRATE; mono=$SHARE_AUDIO_MONO
+  fps=$SHARE_FPS
+  enc=$SHARE_ENCODER
+  q=$SHARE_QUALITY
+  maxw=$SHARE_MAX_WIDTH
+  maxh=$SHARE_MAX_HEIGHT
+  suffix=$SHARE_SUFFIX
+  abr=$SHARE_AUDIO_BITRATE
+  mono=$SHARE_AUDIO_MONO
 else
-  fps=$FPS; enc=$ENCODER; q=$QUALITY; maxw=$MAX_WIDTH; maxh=$MAX_HEIGHT
-  suffix=$SUFFIX; abr=$AUDIO_BITRATE; mono=0
+  fps=$FPS
+  enc=$ENCODER
+  q=$QUALITY
+  maxw=$MAX_WIDTH
+  maxh=$MAX_HEIGHT
+  suffix=$SUFFIX
+  abr=$AUDIO_BITRATE
+  mono=0
 fi
 fps=${OPT_FPS:-$fps}
 enc=${OPT_ENC:-$enc}
@@ -132,12 +217,23 @@ fi
 vf+="pad=ceil(iw/${ALIGN})*${ALIGN}:ceil(ih/${ALIGN})*${ALIGN}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
 
 # --- encoder settings ----------------------------------------------------------
-gop=$(( fps * KEYFRAME_SEC ))
+gop=$((fps * KEYFRAME_SEC))
+if [ -n "$OPT_PRESET" ]; then
+  [ "$enc" = "nvenc" ] && NVENC_PRESET=$OPT_PRESET || X264_PRESET=$OPT_PRESET
+fi
+# GPU decoding of the input files (frames are copied back so the normal filters still work)
+hw=()
+[ -n "$HWDEC" ] && hw=(-hwaccel "$HWDEC")
 case "$enc" in
-  nvenc) venc=(-c:v h264_nvenc -rc vbr -cq "$q" -b:v 0 -preset "$NVENC_PRESET" -g "$gop") ;;
-  cpu)   venc=(-c:v libx264 -crf "$q" -preset "$X264_PRESET" -g "$gop")
-         [ -n "$tune" ] && venc+=(-tune "$tune") ;;
-  *)     echo "Unknown encoder: $enc (use nvenc or cpu)"; exit 1 ;;
+nvenc) venc=(-c:v h264_nvenc -rc vbr -cq "$q" -b:v 0 -preset "$NVENC_PRESET" -g "$gop") ;;
+cpu)
+  venc=(-c:v libx264 -crf "$q" -preset "$X264_PRESET" -g "$gop")
+  [ -n "$tune" ] && venc+=(-tune "$tune")
+  ;;
+*)
+  echo "Unknown encoder: $enc (use nvenc or cpu)"
+  exit 1
+  ;;
 esac
 
 # --- audio settings ------------------------------------------------------------
@@ -149,33 +245,218 @@ else
 fi
 
 [ "$OVERWRITE" = 1 ] && ow=(-y) || ow=(-n)
-has_ffprobe=0; command -v ffprobe >/dev/null && has_ffprobe=1
+
+# run ffmpeg; if GPU decoding doesn't work for this file, retry once with CPU decoding
+run_ff() {
+  ffmpeg "$@" && return 0
+  [ ${#hw[@]} -eq 0 ] && return 1
+  echo "    GPU decoding failed -> retrying with CPU decoding"
+  rm -f "${@: -1}"
+  local args=() skip=0 x
+  for x in "$@"; do
+    if [ $skip = 1 ]; then
+      skip=0
+      continue
+    fi
+    [ "$x" = "-hwaccel" ] && {
+      skip=1
+      continue
+    }
+    args+=("$x")
+  done
+  ffmpeg "${args[@]}"
+}
+has_ffprobe=0
+command -v ffprobe >/dev/null && has_ffprobe=1
 [ -n "$OUT_DIR" ] && mkdir -p "$OUT_DIR"
+
+# --- join mode: chain all inputs into one file --------------------------------
+if [ -n "$JOIN_OUT" ]; then
+  command -v ffprobe >/dev/null || {
+    echo "join mode needs ffprobe"
+    exit 1
+  }
+  [ -n "$OUT_DIR" ] && [[ "$JOIN_OUT" != */* ]] && JOIN_OUT="${OUT_DIR}/${JOIN_OUT}"
+  if [ -e "$JOIN_OUT" ] && [ "$OVERWRITE" != 1 ]; then
+    echo "Skipping (already exists, use -y to overwrite): $JOIN_OUT"
+    exit 0
+  fi
+
+  # 1) look at every clip: size, length, audio yes/no
+  files=()
+  ws=()
+  hs=()
+  durs=()
+  auds=()
+  cw=0
+  ch=0
+  for f in "$@"; do
+    [ -f "$f" ] || {
+      echo "Skipping (not a file): $f"
+      continue
+    }
+    IFS=, read -r w h < <(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$f")
+    d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f")
+    a=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$f")
+    files+=("$f")
+    ws+=("$w")
+    hs+=("$h")
+    durs+=("$d")
+    [ -n "$a" ] && auds+=(1) || auds+=(0)
+    ((w > cw)) && cw=$w
+    ((h > ch)) && ch=$h
+  done
+  n=${#files[@]}
+  ((n < 2)) && {
+    echo "Join needs at least 2 files"
+    exit 1
+  }
+
+  # 2) joined frame size = biggest width x biggest height, limited by max width/height,
+  #    rounded up to a multiple of ALIGN
+  #    (shrinking keeps the frame's shape)
+  if ((maxw > 0 && cw > maxw)); then
+    ch=$((ch * maxw / cw))
+    cw=$maxw
+  fi
+  if ((maxh > 0 && ch > maxh)); then
+    cw=$((cw * maxh / ch))
+    ch=$maxh
+  fi
+  cw=$(((cw + ALIGN - 1) / ALIGN * ALIGN))
+  ch=$(((ch + ALIGN - 1) / ALIGN * ALIGN))
+
+  # 3) build one filter: every clip -> same size, fps, pixel format, audio format -> concat
+  inputs=()
+  fc=""
+  chain=""
+  for i in "${!files[@]}"; do inputs+=("${hw[@]}" -i "${files[$i]}"); done
+  extra=$n
+  for i in "${!files[@]}"; do
+    if [ "$JOIN_ENLARGE" = 1 ]; then
+      sc="scale=w=${cw}:h=${ch}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    else
+      sc="scale=w=min(${cw}\,iw):h=min(${ch}\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2"
+    fi
+    fc+="[${i}:v:0]${sc},pad=${cw}:${ch}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}];"
+    if [ "$KEEP_AUDIO" = 1 ]; then
+      if [ "${auds[$i]}" = 1 ]; then
+        fc+="[${i}:a:0]aresample=${JOIN_AUDIO_RATE},aformat=channel_layouts=stereo[a${i}];"
+        chain+="[v${i}][a${i}]"
+      else
+        # clip has no audio -> add the same length of silence so the clips stay in sync
+        inputs+=(-f lavfi -t "${durs[$i]}" -i "anullsrc=r=${JOIN_AUDIO_RATE}:cl=stereo")
+        chain+="[v${i}][${extra}:a]"
+        extra=$((extra + 1))
+      fi
+    else
+      chain+="[v${i}]"
+    fi
+  done
+  if [ "$KEEP_AUDIO" = 1 ]; then
+    fc+="${chain}concat=n=${n}:v=1:a=1[v][a]"
+    maps=(-map "[v]" -map "[a]" "${aenc[@]}")
+  else
+    fc+="${chain}concat=n=${n}:v=1:a=0[v]"
+    maps=(-map "[v]" -an)
+  fi
+
+  echo "==> joining ${n} clips -> $JOIN_OUT   [${cw}x${ch}, ${fps} fps, ${enc}, q=${q}]"
+  for f in "${files[@]}"; do echo "    + $f"; done
+
+  run_ff -hide_banner -loglevel warning -stats "${ow[@]}" "${inputs[@]}" \
+    -filter_complex "$fc" "${maps[@]}" -fps_mode cfr -r "$fps" \
+    "${venc[@]}" -movflags +faststart "$JOIN_OUT" &&
+    echo "    done" || {
+    echo "    FAILED"
+    rm -f "$JOIN_OUT"
+  }
+  exit
+fi
 
 # --- process every file --------------------------------------------------------
 for f in "$@"; do
-  if [ ! -f "$f" ]; then echo "Skipping (not a file): $f"; continue; fi
+  if [ ! -f "$f" ]; then
+    echo "Skipping (not a file): $f"
+    continue
+  fi
 
   dir=${OUT_DIR:-$(dirname "$f")}
   name=$(basename "${f%.*}")
   out="${dir}/${name}${suffix}.${CONTAINER}"
 
   if [ -e "$out" ] && [ "$OVERWRITE" != 1 ]; then
-    echo "Skipping (already exists, use -y to overwrite): $out"; continue
+    echo "Skipping (already exists, use -y to overwrite): $out"
+    continue
   fi
 
-  # file without an audio track -> don't pass audio options at all
-  a=("${aenc[@]}")
+  clip_has_audio=1
   if [ "$has_ffprobe" = 1 ] && [ -z "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$f")" ]; then
+    clip_has_audio=0
+  fi
+
+  inputs=("${hw[@]}" -i "$f")
+  vfx="$vf"
+  maps=(-map 0:v:0)
+  afilt=()
+  extra=()
+
+  # --- subtitles burned into the picture (copied to a temp file so odd file names can't break the filter)
+  tmpsrt=""
+  if [ -n "$SUB_FILE" ] && [ "$SUB_MODE" = "burn" ]; then
+    tmpsrt=$(mktemp --suffix=.srt)
+    cp "$SUB_FILE" "$tmpsrt"
+    vfx="${vf%,format=yuv420p},subtitles=${tmpsrt}:force_style='FontSize=${SUB_FONT_SIZE},${SUB_STYLE//,/\\,}',format=yuv420p"
+  fi
+
+  # --- audio
+  if [ "$KEEP_AUDIO" != 1 ]; then
+    a=(-an)
+  elif [ -n "$EXT_AUDIO" ]; then
+    inputs+=(-i "$EXT_AUDIO")
+    # delay filter for the extra audio: positive -> add silence at start, negative -> cut the start
+    dly=""
+    if awk "BEGIN{exit !($AUDIO_DELAY > 0)}"; then
+      dly="adelay=delays=$(awk "BEGIN{printf \"%d\", $AUDIO_DELAY*1000}"):all=1,"
+    elif awk "BEGIN{exit !($AUDIO_DELAY < 0)}"; then
+      dly="atrim=start=$(awk "BEGIN{print -($AUDIO_DELAY)}"),asetpts=PTS-STARTPTS,"
+    fi
+    if [ "$AUDIO_MODE" = "mix" ] && [ "$clip_has_audio" = 1 ]; then
+      afilt=(-filter_complex "[0:a:0]volume=${MIX_CLIP_VOLUME}[ca];[1:a:0]${dly}volume=${MIX_EXTRA_VOLUME}[ea];[ca][ea]amix=inputs=2:duration=first:normalize=0[aout]")
+      maps+=(-map "[aout]")
+    else
+      afilt=(-filter_complex "[1:a:0]${dly}anull[aout]")
+      maps+=(-map "[aout]")
+    fi
+    a=("${aenc[@]}")
+    extra+=(-shortest)
+  elif [ "$clip_has_audio" = 1 ]; then
+    maps+=(-map 0:a:0)
+    a=("${aenc[@]}")
+  else
     a=(-an)
   fi
 
-  echo "==> $f"
-  echo "    -> $out   [${fps} fps, ${enc}, q=${q}, max ${maxw:-0}x${maxh:-0}]"
+  # --- subtitles as a separate track
+  if [ -n "$SUB_FILE" ] && [ "$SUB_MODE" = "soft" ]; then
+    inputs+=(-i "$SUB_FILE")
+    maps+=(-map "$((${#inputs[@]} / 2 - 1)):s:0")
+    extra+=(-c:s mov_text)
+  fi
 
-  ffmpeg -hide_banner -loglevel warning -stats "${ow[@]}" -i "$f" \
-    -vf "$vf" -fps_mode cfr -r "$fps" \
-    "${venc[@]}" "${a[@]}" \
-    -movflags +faststart "$out" \
-    && echo "    done" || echo "    FAILED: $f"
+  echo "==> $f"
+  echo "    -> $out   [${fps} fps, ${enc}, q=${q}, max ${maxw:-0}x${maxh:-0}, decode: ${HWDEC:-cpu}]"
+
+  [ -n "$EXT_AUDIO" ] && echo "    + audio: $EXT_AUDIO  (${AUDIO_MODE}, delay ${AUDIO_DELAY} s)"
+  [ -n "$SUB_FILE" ] && echo "    + subtitles: $SUB_FILE  (${SUB_MODE})"
+
+  run_ff -hide_banner -loglevel warning -stats "${ow[@]}" "${inputs[@]}" \
+    -vf "$vfx" "${afilt[@]}" "${maps[@]}" -fps_mode cfr -r "$fps" \
+    "${venc[@]}" "${a[@]}" "${extra[@]}" \
+    -movflags +faststart "$out" &&
+    echo "    done" || {
+    echo "    FAILED: $f"
+    rm -f "$out"
+  }
+  [ -n "$tmpsrt" ] && rm -f "$tmpsrt"
 done
