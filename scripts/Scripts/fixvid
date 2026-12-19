@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# fixvid - turn any screen recording into a clean, edit-friendly or chat-friendly MP4
+#
+# Usage:
+#   fixvid [options] file1 [file2 ...]
+#
+# Examples:
+#   fixvid clip.mp4                 -> clip_fixed.mp4  (for editing, 60 fps, original size)
+#   fixvid -s clip.mp4              -> clip_share.mp4  (small file for chat)
+#   fixvid -r 30 lecture.mp4        -> 30 fps instead of 60
+#   fixvid -e cpu -q 18 clip.mp4    -> encode on CPU (x264) with quality 18
+#   fixvid -w 1280 clip.mp4         -> shrink to max 1280 px wide
+#   fixvid -H 720 clip.mp4          -> shrink to max 720 px tall
+#   fixvid -w 1280 -H 720 clip.mp4  -> fit inside 1280x720 (shape kept)
+#   fixvid -o ~/Videos/out *.mp4    -> put all results into another folder
+#
+# Run "fixvid -h" for the full option list.
+
+# ============================================================================
+#  SETTINGS - change these with vim whenever you want
+#  (command-line options override them for a single run)
+# ============================================================================
+
+# --- Edit mode (default) -----------------------------------------------------
+FPS=60                 # output frame rate (constant). 60 = default, 30 for lectures/slides
+ENCODER="nvenc"        # "nvenc" = NVIDIA GPU (fast) | "cpu" = libx264 (smaller files, slower)
+QUALITY=19             # lower = better quality & bigger file. nvenc: 17-23 good, cpu (crf): 16-22 good
+MAX_WIDTH=0            # 0 = no limit. e.g. 1920 or 1280 = shrink if wider than that
+MAX_HEIGHT=0           # 0 = no limit. e.g. 1080 or 720 = shrink if taller than that
+SUFFIX="_fixed"        # added to the output file name
+
+# --- Share mode (-s) ---------------------------------------------------------
+SHARE_FPS=15           # 10-15 is plenty for slides/code/terminal; use 30/60 for games or motion
+SHARE_ENCODER="cpu"    # cpu compresses better at small sizes
+SHARE_QUALITY=28       # higher = smaller file (cpu crf: 26-30 still readable)
+SHARE_MAX_WIDTH=1280   # shrink to this width if the recording is wider (0 = no limit)
+SHARE_MAX_HEIGHT=0     # shrink to this height if the recording is taller (0 = no limit)
+SHARE_SUFFIX="_share"
+SHARE_AUDIO_BITRATE="64k"
+SHARE_AUDIO_MONO=1     # 1 = mono audio (fine for speech, smaller), 0 = keep stereo
+
+# --- Common ------------------------------------------------------------------
+ALIGN=8                # pad width/height up to a multiple of this (8 fixes 1918->1920 and keeps 1080; 2 = minimum)
+KEYFRAME_SEC=1         # one keyframe every N seconds -> fast seeking in Kdenlive
+NVENC_PRESET="p6"      # p1 (fastest) ... p7 (best quality)
+X264_PRESET="medium"   # ultrafast ... medium ... veryslow
+X264_TUNE=""           # "" = none | "stillimage" for slides | "animation" | "film"
+AUDIO_BITRATE="160k"
+KEEP_AUDIO=1           # 0 = drop audio
+OUT_DIR=""             # "" = next to the original file
+OVERWRITE=0            # 0 = never overwrite existing output, 1 = overwrite
+CONTAINER="mp4"
+
+# ============================================================================
+#  Nothing below needs changing for normal use
+# ============================================================================
+
+usage() {
+cat << EOF
+fixvid - convert recordings to constant-frame-rate MP4 with player-safe size
+
+Usage: fixvid [options] file1 [file2 ...]
+
+Modes:
+  (none)        edit mode  -> *${SUFFIX}.${CONTAINER}   (${FPS} fps, ${ENCODER}, quality ${QUALITY})
+  -s            share mode -> *${SHARE_SUFFIX}.${CONTAINER}  (${SHARE_FPS} fps, ${SHARE_ENCODER}, max ${SHARE_MAX_WIDTH} px)
+
+Options (override the settings at the top of the script for this run):
+  -r FPS        frame rate, e.g. 30 or 60
+  -e ENC        encoder: nvenc | cpu
+  -q N          quality (lower = better/bigger)
+  -w PX         max width in pixels (0 = no limit)
+  -H PX         max height in pixels (0 = no limit)
+  -t TUNE       x264 tune: stillimage | animation | film (cpu only)
+  -o DIR        output folder
+  -a            drop audio
+  -y            overwrite existing output files
+  -h            show this help
+EOF
+}
+
+# --- read options ------------------------------------------------------------
+SHARE=0
+OPT_FPS="" OPT_ENC="" OPT_Q="" OPT_W="" OPT_H="" OPT_TUNE=""
+while getopts "sr:e:q:w:H:t:o:ayh" opt; do
+  case "$opt" in
+    s) SHARE=1 ;;
+    r) OPT_FPS="$OPTARG" ;;
+    e) OPT_ENC="$OPTARG" ;;
+    q) OPT_Q="$OPTARG" ;;
+    w) OPT_W="$OPTARG" ;;
+    H) OPT_H="$OPTARG" ;;
+    t) OPT_TUNE="$OPTARG" ;;
+    o) OUT_DIR="$OPTARG" ;;
+    a) KEEP_AUDIO=0 ;;
+    y) OVERWRITE=1 ;;
+    h) usage; exit 0 ;;
+    *) usage; exit 1 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+[ $# -eq 0 ] && { usage; exit 1; }
+command -v ffmpeg >/dev/null || { echo "ffmpeg not found (sudo pacman -S ffmpeg)"; exit 1; }
+
+# --- pick settings for the chosen mode, then apply command-line overrides ------
+if [ "$SHARE" = 1 ]; then
+  fps=$SHARE_FPS; enc=$SHARE_ENCODER; q=$SHARE_QUALITY; maxw=$SHARE_MAX_WIDTH; maxh=$SHARE_MAX_HEIGHT
+  suffix=$SHARE_SUFFIX; abr=$SHARE_AUDIO_BITRATE; mono=$SHARE_AUDIO_MONO
+else
+  fps=$FPS; enc=$ENCODER; q=$QUALITY; maxw=$MAX_WIDTH; maxh=$MAX_HEIGHT
+  suffix=$SUFFIX; abr=$AUDIO_BITRATE; mono=0
+fi
+fps=${OPT_FPS:-$fps}
+enc=${OPT_ENC:-$enc}
+q=${OPT_Q:-$q}
+maxw=${OPT_W:-$maxw}
+maxh=${OPT_H:-$maxh}
+tune=${OPT_TUNE:-$X264_TUNE}
+
+# --- build the video filter ----------------------------------------------------
+# 1) optional shrink to fit inside max width / max height
+#    (never enlarges, keeps the shape, keeps sizes even)
+# 2) pad up to a multiple of ALIGN with black, centered (max ALIGN-1 px)
+# 3) standard pixel format that every player / YouTube / Kdenlive accepts
+vf=""
+[ "$maxw" -gt 0 ] 2>/dev/null && wexpr="min(${maxw}\\,iw)" || wexpr="iw"
+[ "$maxh" -gt 0 ] 2>/dev/null && hexpr="min(${maxh}\\,ih)" || hexpr="ih"
+if [ "$wexpr" != "iw" ] || [ "$hexpr" != "ih" ]; then
+  vf="scale=w=${wexpr}:h=${hexpr}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+fi
+vf+="pad=ceil(iw/${ALIGN})*${ALIGN}:ceil(ih/${ALIGN})*${ALIGN}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
+
+# --- encoder settings ----------------------------------------------------------
+gop=$(( fps * KEYFRAME_SEC ))
+case "$enc" in
+  nvenc) venc=(-c:v h264_nvenc -rc vbr -cq "$q" -b:v 0 -preset "$NVENC_PRESET" -g "$gop") ;;
+  cpu)   venc=(-c:v libx264 -crf "$q" -preset "$X264_PRESET" -g "$gop")
+         [ -n "$tune" ] && venc+=(-tune "$tune") ;;
+  *)     echo "Unknown encoder: $enc (use nvenc or cpu)"; exit 1 ;;
+esac
+
+# --- audio settings ------------------------------------------------------------
+if [ "$KEEP_AUDIO" = 1 ]; then
+  aenc=(-c:a aac -b:a "$abr")
+  [ "$mono" = 1 ] && aenc+=(-ac 1)
+else
+  aenc=(-an)
+fi
+
+[ "$OVERWRITE" = 1 ] && ow=(-y) || ow=(-n)
+has_ffprobe=0; command -v ffprobe >/dev/null && has_ffprobe=1
+[ -n "$OUT_DIR" ] && mkdir -p "$OUT_DIR"
+
+# --- process every file --------------------------------------------------------
+for f in "$@"; do
+  if [ ! -f "$f" ]; then echo "Skipping (not a file): $f"; continue; fi
+
+  dir=${OUT_DIR:-$(dirname "$f")}
+  name=$(basename "${f%.*}")
+  out="${dir}/${name}${suffix}.${CONTAINER}"
+
+  if [ -e "$out" ] && [ "$OVERWRITE" != 1 ]; then
+    echo "Skipping (already exists, use -y to overwrite): $out"; continue
+  fi
+
+  # file without an audio track -> don't pass audio options at all
+  a=("${aenc[@]}")
+  if [ "$has_ffprobe" = 1 ] && [ -z "$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$f")" ]; then
+    a=(-an)
+  fi
+
+  echo "==> $f"
+  echo "    -> $out   [${fps} fps, ${enc}, q=${q}, max ${maxw:-0}x${maxh:-0}]"
+
+  ffmpeg -hide_banner -loglevel warning -stats "${ow[@]}" -i "$f" \
+    -vf "$vf" -fps_mode cfr -r "$fps" \
+    "${venc[@]}" "${a[@]}" \
+    -movflags +faststart "$out" \
+    && echo "    done" || echo "    FAILED: $f"
+done
