@@ -64,7 +64,7 @@ SUB_STYLE="Outline=1,Shadow=0,MarginV=20" # burn mode: extra libass style option
 # --- Common ------------------------------------------------------------------
 ALIGN=8              # pad width/height up to a multiple of this (8 fixes 1918->1920 and keeps 1080; 2 = minimum)
 KEYFRAME_SEC=1       # one keyframe every N seconds -> fast seeking in Kdenlive
-NVENC_PRESET="p5"    # p1 (fastest) ... p7 (best quality). p4 = good balance, p6 = a bit better but slower
+NVENC_PRESET="p4"    # p1 (fastest) ... p7 (best quality). p4 = good balance, p6 = a bit better but slower
 HWDEC="cuda"         # decode the input on the NVIDIA GPU too ("cuda") -> faster. "" = decode on CPU
 X264_PRESET="medium" # ultrafast ... medium ... veryslow
 X264_TUNE=""         # "" = none | "stillimage" for slides | "animation" | "film"
