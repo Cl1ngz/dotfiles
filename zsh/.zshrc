@@ -147,3 +147,4 @@ add-zsh-hook precmd _prompt_build
 # requires zsh-syntax-highlighting package
 source /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 export PATH="$HOME/.local/bin:$PATH"
+export LIBVIRT_DEFAULT_URI=qemu:///system
