@@ -13,6 +13,10 @@ FOLDERS=(
   "redhat|$HOME/Documents/Notes/Main_Valut/Linux/Redhat"
 )
 
+# Date colours as RGB, so your terminal theme doesn't change them.
+NEWER='80;220;100' # green
+OLDER='255;85;85'  # red
+
 # ---------------------------------------------------------------------------
 
 HOST="$1"
@@ -53,6 +57,17 @@ when() {
   esac
 }
 
+# Prints a date in colour: green if it is newer than the other laptop's, red if older.
+# Same time, or nothing to compare with: no colour. $3 = width to pad to.
+coloured() {
+  local mine=${1%.*} other=${2%.*} colour=''
+  if [[ "$mine" =~ ^[0-9]+$ && "$other" =~ ^[0-9]+$ ]]; then
+    ((mine > other)) && colour=$'\e[38;2;'"${NEWER}m"
+    ((mine < other)) && colour=$'\e[38;2;'"${OLDER}m"
+  fi
+  printf '%s%-*s%s' "$colour" "${3:-0}" "$(when "$1")" "${colour:+$'\e[0m'}"
+}
+
 # Arrow-key menu. Puts the chosen numbers in CHOSEN.
 menu() {
   local count=${#NAMES[@]} cur=0 key rest i mark text
@@ -70,12 +85,13 @@ menu() {
     for ((i = 0; i < count; i++)); do
       mark=' '
       [[ -n "${on[i]}" ]] && mark='x'
-      text=$(printf '[%s] %-10s %-20s %s' "$mark" "${NAMES[i]}" "$(when "${HERE[i]}")" "$(when "${THERE[i]}")")
+      text=$(printf '[%s] %-10s' "$mark" "${NAMES[i]}")
       if ((i == cur)); then
-        printf '\r\e[K\e[7m> %s \e[0m\n' "$text"
+        printf '\r\e[K\e[7m> %s\e[0m' "$text"
       else
-        printf '\r\e[K  %s\n' "$text"
+        printf '\r\e[K  %s' "$text"
       fi
+      printf ' %s %s\n' "$(coloured "${HERE[i]}" "${THERE[i]}" 20)" "$(coloured "${THERE[i]}" "${HERE[i]}")"
     done
 
     IFS= read -rsn1 key || cancel
@@ -155,8 +171,8 @@ echo "To:    $HOST"
 for i in "${CHOSEN[@]}"; do
   echo
   echo "${NAMES[i]}"
-  echo "  last update here:     $(when "${HERE[i]}")"
-  echo "  last update on $HOST:  $(when "${THERE[i]}")"
+  echo "  last update here:     $(coloured "${HERE[i]}" "${THERE[i]}")"
+  echo "  last update on $HOST:  $(coloured "${THERE[i]}" "${HERE[i]}")"
   if [[ -n "${THERE[i]}" && "${THERE[i]}" != - && "${THERE[i]%.*}" -gt "${HERE[i]%.*}" ]]; then
     echo "  WARNING: $HOST has the newer version. Files that are newer there won't be replaced."
   fi
