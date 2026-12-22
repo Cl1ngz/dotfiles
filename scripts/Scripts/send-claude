@@ -1,6 +1,181 @@
 #!/bin/bash
-P=".claude/projects/-home-cl1ngz-Documents-Notes-Main-Valut-Cybersecurity-Cybersec/"
-rsync -av "$HOME/$P" "$1:$P"
+# Sends Claude Code conversations and memory to the other laptop over SSH.
+#
+#   send-claude omen           choose the folders from a menu
+#   send-claude omen redhat    send this one straight away
+#
+# It always shows the last update and the command, and asks before sending.
+# Close Claude Code (/exit) before running it.
 
-# ~/Scripts/send-claude omen
-# ~/Scripts/send-claude asus
+# Notes folders: short name | path. Add a new line here for a new one.
+FOLDERS=(
+  "cyber|$HOME/Documents/Notes/Main_Valut/Cybersecurity/Cybersec"
+  "redhat|$HOME/Documents/Notes/Main_Valut/Linux/Redhat"
+)
+
+# ---------------------------------------------------------------------------
+
+HOST="$1"
+shift
+
+NAMES=() # short names
+PATHS=() # where Claude Code keeps the conversations, relative to $HOME
+for entry in "${FOLDERS[@]}"; do
+  # Claude Code names its folder after the path, with symbols turned into "-"
+  project=$(printf '%s' "${entry#*|}" | sed 's/[^A-Za-z0-9]/-/g')
+  NAMES+=("${entry%%|*}")
+  PATHS+=(".claude/projects/$project/")
+done
+
+usage() {
+  echo "Usage: send-claude <host> [folder]   e.g. send-claude omen redhat" >&2
+  echo "Folders: ${NAMES[*]}" >&2
+  exit 1
+}
+
+cancel() {
+  echo "Cancelled, nothing sent."
+  exit 1
+}
+
+# Prints one line per folder: time of its newest file, or "-" if there is none.
+LAST_UPDATE='cd "$HOME" || exit 1
+for p in "$@"; do
+  t=$(find "$p" -type f -printf "%T@\n" 2>/dev/null | sort -n | tail -1)
+  echo "${t:--}"
+done'
+
+when() {
+  case "$1" in
+  '') echo "unknown" ;;
+  -) echo "nothing yet" ;;
+  *) date -d "@${1%.*}" '+%d.%m.%Y %H:%M' ;;
+  esac
+}
+
+# Arrow-key menu. Puts the chosen numbers in CHOSEN.
+menu() {
+  local count=${#NAMES[@]} cur=0 key rest i mark text
+  local -a on=()
+
+  echo "What do you want to send to $HOST?"
+  echo "Up/Down = move   Space = tick   Enter = confirm   q = cancel"
+  echo
+  printf '      %-10s %-20s %s\n' "folder" "last update here" "last update on $HOST"
+  trap 'printf "\e[?25h"' EXIT # always bring the cursor back
+  trap 'echo; cancel' INT
+  printf '\e[?25l'
+
+  while true; do
+    for ((i = 0; i < count; i++)); do
+      mark=' '
+      [[ -n "${on[i]}" ]] && mark='x'
+      text=$(printf '[%s] %-10s %-20s %s' "$mark" "${NAMES[i]}" "$(when "${HERE[i]}")" "$(when "${THERE[i]}")")
+      if ((i == cur)); then
+        printf '\r\e[K\e[7m> %s \e[0m\n' "$text"
+      else
+        printf '\r\e[K  %s\n' "$text"
+      fi
+    done
+
+    IFS= read -rsn1 key || cancel
+    case "$key" in
+    $'\e')
+      rest=''
+      IFS= read -rsn2 -t 0.1 rest
+      case "$rest" in
+      '[A' | 'OA') cur=$(((cur - 1 + count) % count)) ;;
+      '[B' | 'OB') cur=$(((cur + 1) % count)) ;;
+      '') cancel ;;
+      esac
+      ;;
+    k) cur=$(((cur - 1 + count) % count)) ;;
+    j) cur=$(((cur + 1) % count)) ;;
+    ' ')
+      if [[ -n "${on[cur]}" ]]; then
+        on[cur]=''
+      elif [[ "${HERE[cur]}" != - ]]; then
+        on[cur]=1
+      fi
+      ;;
+    '')
+      for ((i = 0; i < count; i++)); do
+        [[ -n "${on[i]}" ]] && CHOSEN+=("$i")
+      done
+      # Nothing ticked: take the highlighted one
+      if ((${#CHOSEN[@]} == 0)) && [[ "${HERE[cur]}" != - ]]; then
+        CHOSEN=("$cur")
+      fi
+      ((${#CHOSEN[@]})) && break
+      ;;
+    q) cancel ;;
+    esac
+    printf '\e[%dA' "$count"
+  done
+
+  printf '\e[?25h'
+  echo
+}
+
+[[ -z "$HOST" || "$HOST" == -* ]] && usage
+
+# Folders named on the command line
+CHOSEN=()
+for want in "$@"; do
+  found=''
+  for i in "${!NAMES[@]}"; do
+    [[ "${NAMES[i]}" == "$want" ]] && found=$i
+  done
+  [[ -z "$found" ]] && usage
+  CHOSEN+=("$found")
+done
+if (($# == 0)) && ! [[ -t 0 && -t 1 ]]; then usage; fi
+
+mapfile -t HERE < <(bash -c "$LAST_UPDATE" _ "${PATHS[@]}")
+echo "Checking $HOST..."
+mapfile -t THERE < <(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" bash -s -- "${PATHS[@]}" <<<"$LAST_UPDATE" 2>/dev/null)
+if ((${#THERE[@]} == 0)); then
+  echo "Couldn't check $HOST. Is it on and connected?"
+fi
+echo
+
+if (($# == 0)); then
+  menu
+else
+  for i in "${CHOSEN[@]}"; do
+    if [[ "${HERE[i]}" == - ]]; then
+      echo "No ${NAMES[i]} conversations on this laptop, nothing sent." >&2
+      exit 1
+    fi
+  done
+fi
+
+echo "From:  $(uname -n) (this laptop)"
+echo "To:    $HOST"
+for i in "${CHOSEN[@]}"; do
+  echo
+  echo "${NAMES[i]}"
+  echo "  last update here:     $(when "${HERE[i]}")"
+  echo "  last update on $HOST:  $(when "${THERE[i]}")"
+  if [[ -n "${THERE[i]}" && "${THERE[i]}" != - && "${THERE[i]%.*}" -gt "${HERE[i]%.*}" ]]; then
+    echo "  WARNING: $HOST has the newer version. Files that are newer there won't be replaced."
+  fi
+  echo "  rsync -av --update --mkpath $HOME/${PATHS[i]} $HOST:${PATHS[i]}"
+done
+echo
+read -r -p "Are you sure you want to do this? [y/N] " answer
+[[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || cancel
+
+failed=0
+for i in "${CHOSEN[@]}"; do
+  echo
+  echo "-> ${NAMES[i]} to $HOST"
+  # --update: a file that is newer on the other laptop is never overwritten
+  if ! rsync -av --update --mkpath "$HOME/${PATHS[i]}" "$HOST:${PATHS[i]}"; then
+    echo "${NAMES[i]} was NOT sent, see the error above." >&2
+    failed=1
+  fi
+done
+((failed)) && exit 1
+echo
+echo "Done."
