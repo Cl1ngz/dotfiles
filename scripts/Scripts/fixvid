@@ -8,7 +8,7 @@
 #   1. SETTINGS      your defaults, change them whenever you want
 #   2. HELP          the text that "fixvid --help" prints
 #   3. READ OPTIONS  turns -q / --quality ... into variables and checks them
-#   4. WORK          the ffmpeg commands: -n / -x, then -j, then normal convert and -s
+#   4. WORK          the ffmpeg commands: -n / -x, --split, then -j, then normal convert and -s
 
 # ==============================================================================
 #  1. SETTINGS
@@ -94,7 +94,7 @@ CONTAINER="mp4"        # file type of the results
 #  2. HELP   (numbers come from the settings above, so they are always up to date)
 # ==============================================================================
 
-VERSION="1.0"
+VERSION="1.1"
 
 size_text() {   # only for the messages while it runs: "1280 0" -> "max 1280 wide"
   if   [ "$1" -gt 0 ] && [ "$2" -gt 0 ]; then echo "max ${1}x${2}"
@@ -120,6 +120,8 @@ ${B}Modes:${N}
   -x, --audio-only           Save only the audio (FILE${EXTRACT_SUFFIX}.m4a)
   -n, --video-only           Save only the video, without audio (FILE${NOAUDIO_SUFFIX}.mp4)
   -j, --join OUTPUT          Join all files into OUTPUT, in the given order
+  -l, --split SIZE           Split FILE into parts smaller than SIZE, like 390M or 1.5G
+                             (FILE_part01.mp4, FILE_part02.mp4, ...)
 
 ${B}Video options:${N}
   -q, --quality N            Quality from 0 to 51, lower is better but makes a bigger file
@@ -169,10 +171,13 @@ ${B}Examples:${N}
   fixvid --add-audio talk.opus --delay 2.5 video.mp4
                                                   Add audio that starts 2.5 seconds later
   fixvid --subtitles subs.srt video.mp4           Add subtitles
+  fixvid --split 390M video.mp4                   Split into parts of max 390 MB
+  fixvid -q 26 -w 1280 --split 390M video.mp4     Convert first, then split the result
   fixvid -q 26 -p p1 -w 1280 *.mp4                Fast and small, all mp4 files in the folder
 
 Notes:
-  --video-only and --audio-only do not re-encode the video, so they are almost instant.
+  --video-only, --audio-only and --split do not re-encode the video, so they are fast.
+  --split together with video options, --share or --join converts first, then splits.
   If a video has several audio tracks, only the first is kept. --audio-only saves all of them.
   --add-audio and --subtitles work with one video at a time and not together with --join.
 EOF
@@ -186,16 +191,16 @@ die() { echo "fixvid: $*" >&2; echo "Try 'fixvid --help' for more information." 
 
 SHARE=0 NOAUDIO=0 EXTRACT=0
 OPT_FPS="" OPT_ENC="" OPT_Q="" OPT_W="" OPT_H="" OPT_TUNE="" OPT_PRESET=""
-JOIN_OUT="" EXT_AUDIO="" SUB_FILE=""
+OPT_A="" JOIN_OUT="" SPLIT="" EXT_AUDIO="" SUB_FILE=""
 
 # short name of every long option. To add an option: put it here, in set_option and in the help
 declare -A SHORT=(
   [share]=s [audio-only]=x [video-only]=n [join]=j
   [quality]=q [fps]=r [max-width]=w [max-height]=H [encoder]=e [preset]=p [tune]=t
-  [no-audio]=a [format]=f [add-audio]=A [delay]=d [mix]=M
+  [split]=l [no-audio]=a [format]=f [add-audio]=A [delay]=d [mix]=M
   [subtitles]=S [subtitle-mode]=m [output-dir]=o [overwrite]=y [help]=h [version]=V
 )
-NEEDS_VALUE="jqrwHeptfAdSmo"      # these need something after them (-q 26), the others stand alone (-s)
+NEEDS_VALUE="jlqrwHeptfAdSmo"      # these need something after them (-q 26), the others stand alone (-s)
 
 set_option() {   # letter, value
   case "$1" in
@@ -203,6 +208,7 @@ set_option() {   # letter, value
     x) EXTRACT=1 ;;
     n) NOAUDIO=1 ;;
     j) JOIN_OUT=$2 ;;
+    l) SPLIT=$2 ;;
     q) OPT_Q=$2 ;;
     r) OPT_FPS=$2 ;;
     w) OPT_W=$2 ;;
@@ -210,7 +216,7 @@ set_option() {   # letter, value
     e) OPT_ENC=$2 ;;
     p) OPT_PRESET=$2 ;;
     t) OPT_TUNE=$2 ;;
-    a) KEEP_AUDIO=0 ;;
+    a) KEEP_AUDIO=0; OPT_A=1 ;;
     f) EXTRACT_FORMAT=$2 ;;
     A) EXT_AUDIO=$2 ;;
     d) AUDIO_DELAY=$2 ;;
@@ -312,6 +318,17 @@ case "$EXTRACT_FORMAT" in
 esac
 case "$SUB_MODE" in burn|soft) ;; *) die "--subtitle-mode must be burn or soft, not '$SUB_MODE'" ;; esac
 
+split_bytes=0 split_only=0
+if [ -n "$SPLIT" ]; then
+  [[ "$SPLIT" =~ ^([0-9]+(\.[0-9]+)?)([mMgG]?)[bB]?$ ]] || die "--split needs a size like 390M or 1.5G, not '$SPLIT'"
+  unit=1000000; [[ "${BASH_REMATCH[3]}" == [gG] ]] && unit=1000000000      # 1 MB = 1000000 bytes. No letter = MB
+  split_bytes=$(awk "BEGIN{printf \"%d\", ${BASH_REMATCH[1]} * $unit}")
+  [ "$split_bytes" -lt 1000000 ] && die "--split needs at least 1M"
+  [ "$NOAUDIO$EXTRACT" != "00" ] && die "--split can't be combined with --video-only or --audio-only"
+  # nothing that needs converting was asked for -> only cut the file
+  [ -z "$OPT_Q$OPT_PRESET$OPT_ENC$OPT_FPS$OPT_W$OPT_H$OPT_TUNE$OPT_A$JOIN_OUT$EXT_AUDIO$SUB_FILE" ] &&
+    [ "$SHARE" = 0 ] && split_only=1
+fi
 if [ "$NOAUDIO$EXTRACT" != "00" ]; then
   [ -n "$JOIN_OUT$EXT_AUDIO$SUB_FILE" ] || [ "$SHARE" = 1 ] &&
     die "--video-only and --audio-only can't be combined with --share, --join, --add-audio or --subtitles. To convert and remove the audio, use --no-audio"
@@ -339,8 +356,9 @@ exists_skip()  { # true = the result is already there and we must not replace it
 }
 
 # Ctrl+C: stop everything (not only the current file) and delete the unfinished result
-now_writing="" tmpsrt=""
+now_writing="" tmpsrt="" parts_of=()
 stop() {
+  [ ${#parts_of[@]} -gt 0 ] && delete_parts "${parts_of[@]}"
   [ -n "$now_writing" ] && rm -f "$now_writing"
   [ -n "$tmpsrt" ] && rm -f "$tmpsrt"
   echo; echo "Stopped. Unfinished file deleted."; exit 130
@@ -426,6 +444,77 @@ if [ "$NOAUDIO$EXTRACT" != "00" ]; then
   exit
 fi
 
+# --- --split: cut a file into parts smaller than a size -------------------------
+# A video can only be cut at a keyframe without converting it. So we read the size of every
+# packet in the file, add them up, and cut at the last keyframe before the part gets too big.
+
+delete_parts() { rm -f "$1"_part[0-9][0-9]."$2" "$1"_part[0-9][0-9][0-9]."$2"; }   # name, file type
+
+split_file() {
+  local f=$1 dir=${OUT_DIR:-$(dirname "$1")} base stem ext size start limit cuts try big p
+  base=$(basename "$f"); ext=${base##*.}; stem="${dir}/${base%.*}"
+  size=$(stat -c %s "$f")
+  [ -n "$(ffprobe -v error -select_streams v:0 -show_entries stream=index -of csv=p=0 "$f")" ] ||
+    { echo "Skipping, it is not a video: $f"; return 1; }
+  [ "$size" -le "$split_bytes" ] && { echo "Skipping, already small enough ($((size / 1000000)) MB): $f"; return 0; }
+  exists_skip "${stem}_part01.${ext}" && return 0
+
+  echo "==> $f   [$((size / 1000000)) MB]"
+  echo "    -> ${stem}_part01.${ext} ...   [parts of max $((split_bytes / 1000000)) MB, not converted]"
+  start=$(ffprobe -v error -show_entries format=start_time -of csv=p=0 "$f")
+  [[ "$start" =~ ^-?[0-9.]+$ ]] || start=0
+  delete_parts "$stem" "$ext"               # parts from an earlier run (only with --overwrite)
+  parts_of=("$stem" "$ext")
+  local out_format=()
+  case "$ext" in mp4|m4v|mov) out_format=(-segment_format_options movflags=+faststart) ;; esac
+
+  limit=$((split_bytes * 995 / 1000))       # a little space for the header of the file
+  for try in 1 2 3; do
+    cuts=$(ffprobe -v error -show_entries packet=codec_type,pts_time,size,flags -of csv=p=0 "$f" |
+      awk -F, -v limit="$limit" -v start="$start" '
+        $1 == "video" && $4 ~ /^K/ && $2 != "N/A" {
+          if (now > limit && before > 0) { print cut; now -= before }   # too big: cut at the keyframe before
+          # ffmpeg cuts at the first keyframe AFTER the time it gets, so aim between two keyframes.
+          # Then a small time offset in the file can not move the cut to the wrong one
+          cut = (key + $2) / 2 - start; key = $2; before = now
+        }
+        { now += $3 + 16 }                                              # 16 = index data for every packet
+        END { if (now > limit && before > 0) print cut }' | paste -sd,)
+    [ -z "$cuts" ] && break
+    ffmpeg -hide_banner -loglevel error -stats -y -i "$f" -map 0:v:0 -map "0:a?" -map "0:s?" -c copy \
+      -f segment -segment_times "$cuts" -segment_start_number 1 \
+      -reset_timestamps 1 "${out_format[@]}" "${stem//%/%%}_part%02d.${ext}" ||
+      { delete_parts "$stem" "$ext"; parts_of=(); echo "    FAILED"; return 1; }
+    big=0
+    for p in "$stem"_part[0-9][0-9]*."$ext"; do [ "$(stat -c %s "$p")" -gt "$split_bytes" ] && big=1; done
+    [ "$big" = 0 ] && break
+    limit=$((limit * 97 / 100))             # a part came out too big: try again with smaller parts
+  done
+  parts_of=()
+
+  [ -z "$cuts" ] && { echo "    FAILED, there is no keyframe to cut at. Convert the video first: fixvid \"$f\""; return 1; }
+  for p in "$stem"_part[0-9][0-9]*."$ext"; do
+    printf '    %7.1f MB  %s\n' "$(awk "BEGIN{print $(stat -c %s "$p") / 1000000}")" "$p"
+  done
+  [ "$big" = 1 ] && echo "    WARNING: some parts are bigger than you wanted. A video can only be cut at keyframes and here they are too far apart. Use a bigger size, or convert first with a higher --quality number"
+  echo "    done"
+}
+
+already_there() {   # like exists_skip, but with --split the finished file is still split
+  [ -n "$SPLIT" ] || { exists_skip "$1"; return; }
+  [ -e "$1" ] && [ "$OVERWRITE" != 1 ] || return 1
+  echo "Already converted, only splitting it (use --overwrite to convert again): $1"
+  split_file "$1"; return 0
+}
+
+if [ "$split_only" = 1 ]; then
+  for f in "$@"; do
+    [ -f "$f" ] || { echo "Skipping, file not found: $f"; continue; }
+    split_file "$f"
+  done
+  exit
+fi
+
 # --- encoder arguments, the same for convert, -s and -j -----------------------
 gop=$(( fps * KEYFRAME_SEC ))
 if [ "$enc" = "nvenc" ]; then
@@ -444,7 +533,7 @@ if [ -n "$JOIN_OUT" ]; then
   for f in "$@"; do
     [ "$f" -ef "$JOIN_OUT" ] && die "$JOIN_OUT is also one of the videos to join. The name after --join is the NEW file"
   done
-  exists_skip "$JOIN_OUT" && exit 0
+  if already_there "$JOIN_OUT"; then exit; fi
 
   # 1) look at every clip and remember the biggest width and height
   files=() ; durs=() ; auds=() ; cw=0 ; ch=0
@@ -499,7 +588,8 @@ if [ -n "$JOIN_OUT" ]; then
   echo "==> joining ${n} videos -> $JOIN_OUT   [${cw}x${ch}, ${fps} fps, ${enc} ${preset}, quality ${q}]"
   for f in "${files[@]}"; do echo "    + $f"; done
   save "$JOIN_OUT" "${inputs[@]}" -filter_complex "$fc" "${maps[@]}" \
-    -fps_mode cfr -r "$fps" "${venc[@]}" -movflags +faststart
+    -fps_mode cfr -r "$fps" "${venc[@]}" -movflags +faststart &&
+    [ -n "$SPLIT" ] && split_file "$JOIN_OUT"
   exit
 fi
 
@@ -521,7 +611,7 @@ for f in "$@"; do
   dir=${OUT_DIR:-$(dirname "$f")}
   name=$(basename "${f%.*}")
   out="${dir}/${name}${suffix}.${CONTAINER}"
-  exists_skip "$out" && continue
+  already_there "$out" && continue
 
   inputs=("${hw[@]}" -i "$f")   # input 0 = the video
   next=1                        # number of the next input we add
@@ -569,7 +659,8 @@ for f in "$@"; do
   [ -n "$SUB_FILE" ]  && echo "    + subtitles: $SUB_FILE  (${SUB_MODE})"
 
   save "$out" "${inputs[@]}" -vf "${filters},format=yuv420p" "${afilt[@]}" "${maps[@]}" \
-    -fps_mode cfr -r "$fps" "${venc[@]}" "${audio[@]}" "${extra[@]}" -movflags +faststart
+    -fps_mode cfr -r "$fps" "${venc[@]}" "${audio[@]}" "${extra[@]}" -movflags +faststart &&
+    [ -n "$SPLIT" ] && split_file "$out"
 
   [ -n "$tmpsrt" ] && { rm -f "$tmpsrt"; tmpsrt=""; }
 done
